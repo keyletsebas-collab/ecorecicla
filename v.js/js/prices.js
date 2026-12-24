@@ -10,6 +10,16 @@ function getMaterialName(matCode, fallbackName) {
   return fallbackName || matCode;
 }
 
+function _safeEscapeAttr(str) {
+  if (typeof escapeHTMLString === 'function') return escapeHTMLString(str);
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // Default historic prices (last 6 months: Jan - Jun) for visual analysis
 const HISTORIC_PRICES_MOCK = {
   'CART':   [5.2, 5.0, 4.8, 4.5, 4.6, 4.9],
@@ -45,6 +55,12 @@ function getMarketPrices() {
 
 function saveMarketPrices(prices) {
   localStorage.setItem(userKey(TRENDS_DATA_KEY), JSON.stringify(prices));
+  if (window.syncPushData) {
+    window.syncPushData(true);
+  }
+  if (typeof window.pushOpsCatalogsToFieldApi === 'function') {
+    window.pushOpsCatalogsToFieldApi();
+  }
 }
 
 let activePriceChartCode = 'PLAS'; // Default material selected for trend view
@@ -92,8 +108,8 @@ function renderPricesPage(container) {
             const displayName = getMaterialName(mat.code, mat.name);
             
             return `
-              <div style="display:flex; justify-content:space-between; align-items:center; background:${isSelected ? 'var(--clr-primary-glow)' : 'var(--clr-surface-2)'}; border:1px solid ${isSelected ? 'var(--clr-primary)' : 'var(--clr-border)'}; border-radius:12px; padding:12px 14px; cursor:pointer; transition:all 0.2s;" onclick="selectTrendMaterial('${mat.code}')">
-                <div style="display:flex; align-items:center; gap:12px; min-width:0;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; background:${isSelected ? 'var(--clr-primary-glow)' : 'var(--clr-surface-2)'}; border:1px solid ${isSelected ? 'var(--clr-primary)' : 'var(--clr-border)'}; border-radius:12px; padding:12px 14px; cursor:pointer; transition:all 0.2s;" onclick="selectTrendMaterial('${mat.code}')">
+                <div style="display:flex; align-items:center; gap:12px; min-width:0; flex:1 1 140px;">
                   <span style="font-size:1.4rem; flex-shrink:0;">${mat.icon || '♻️'}</span>
                   <div style="min-width:0;">
                     <strong style="font-size:0.85rem; color:white; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:block;">${displayName}</strong>
@@ -101,7 +117,7 @@ function renderPricesPage(container) {
                   </div>
                 </div>
                 
-                <div style="display:flex; align-items:center; gap:20px;">
+                <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; justify-content:flex-end;">
                   <div style="text-align:right;">
                     <div style="font-size:0.65rem; color:var(--clr-text-muted); text-transform:uppercase; font-weight:700;">${t('prc.buy_sell')}</div>
                     <strong style="font-size:0.82rem; color:white; font-family:monospace;">
@@ -111,7 +127,7 @@ function renderPricesPage(container) {
                   <span style="font-size:0.72rem; color:${trendColor}; font-weight:700; background:rgba(255,255,255,0.02); border:1px solid rgba(255,255,255,0.05); padding:4px 8px; border-radius:8px; white-space:nowrap;">
                     ${trendLabel}
                   </span>
-                  <button class="btn-secondary" style="padding: 4px 8px; font-size:0.72rem; margin:0;" onclick="openEditPriceModal('${mat.code}', '${escapeHTMLString(displayName)}', ${mat.purchase}, ${mat.sell}, '${mat.trend}', event)">
+                  <button class="btn-secondary" style="padding: 4px 8px; font-size:0.72rem; margin:0;" onclick="openEditPriceModal('${mat.code}', '${_safeEscapeAttr(displayName)}', ${mat.purchase}, ${mat.sell}, '${mat.trend}', event)">
                     ${t('prc.edit_btn')}
                   </button>
                 </div>
@@ -132,14 +148,14 @@ function renderPricesPage(container) {
           </div>
 
           <!-- Chart Canvas Frame -->
-          <div style="background:#09130e; border: 1px solid rgba(34, 197, 94, 0.2); border-radius: 12px; padding: 12px; position:relative; overflow:hidden;">
+          <div style="background:#09130e; border: 1px solid var(--clr-border); border-radius: 12px; padding: 12px; position:relative; overflow:hidden;">
             <canvas id="trend-line-canvas" width="320" height="180" style="width:100%; display:block;"></canvas>
             <div id="chart-tooltip" style="display:none; position:absolute; z-index:100; pointer-events:none; background:rgba(13,23,17,0.95); border:1px solid var(--clr-primary); border-radius:6px; padding:4px 8px; font-size:0.7rem; color:white; font-family:monospace; font-weight:700;"></div>
           </div>
         </div>
 
         <!-- Smart Advisory Box -->
-        <div class="card card--elevated" style="border-left:5px solid #22c55e;" id="trend-advisor-box"></div>
+        <div class="card card--elevated" style="border-left:5px solid var(--clr-primary);" id="trend-advisor-box"></div>
       </div>
     </div>
 
@@ -312,10 +328,17 @@ function initTrendLineChart() {
     return { x, y, val, month: months[idx] };
   });
 
-  // Draw Chart Neon Gradient Underlay (shaded green area below line)
+  const primaryColor = (typeof getComputedStyle === 'function'
+    ? getComputedStyle(document.documentElement).getPropertyValue('--clr-primary').trim()
+    : '') || '#22c55e';
+  const primaryGlow = (typeof getComputedStyle === 'function'
+    ? getComputedStyle(document.documentElement).getPropertyValue('--clr-primary-glow').trim()
+    : '') || 'rgba(34, 197, 94, 0.25)';
+
+  // Draw Chart Neon Gradient Underlay (shaded area below line)
   const grad = ctx.createLinearGradient(0, paddingY, 0, height - paddingY);
-  grad.addColorStop(0, 'rgba(34, 197, 94, 0.25)');
-  grad.addColorStop(1, 'rgba(34, 197, 94, 0.0)');
+  grad.addColorStop(0, primaryGlow);
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
   
   ctx.fillStyle = grad;
   ctx.beginPath();
@@ -338,10 +361,10 @@ function initTrendLineChart() {
   ctx.closePath();
   ctx.fill();
 
-  // Draw Line Curve Core (Neon Green Solid Core)
-  ctx.strokeStyle = '#22c55e';
+  // Draw Line Curve Core
+  ctx.strokeStyle = primaryColor;
   ctx.lineWidth = 3;
-  ctx.shadowColor = 'rgba(34, 197, 94, 0.5)';
+  ctx.shadowColor = primaryGlow;
   ctx.shadowBlur = 8;
   
   ctx.beginPath();
@@ -369,7 +392,7 @@ function initTrendLineChart() {
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
     ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#22c55e';
+    ctx.strokeStyle = primaryColor;
     ctx.lineWidth = 2;
     ctx.fill();
     ctx.stroke();
@@ -456,13 +479,12 @@ function setupCanvasInteractiveTooltip(canvas, points) {
     });
 
     if (nearest) {
-      const containerRect = canvas.offsetParent.getBoundingClientRect();
       const ptLeft = (nearest.x / canvas.width) * rect.width;
       const ptTop = (nearest.y / canvas.height) * rect.height;
 
       tooltip.style.display = 'block';
-      tooltip.style.left = `${ptLeft - 25}px`;
-      tooltip.style.top = `${ptTop - 35}px`;
+      tooltip.style.left = `${Math.max(4, ptLeft - 25)}px`;
+      tooltip.style.top = `${Math.max(4, ptTop - 35)}px`;
       tooltip.innerHTML = `${nearest.month}: RD$${nearest.val.toFixed(2)}`;
     } else {
       tooltip.style.display = 'none';

@@ -186,7 +186,7 @@ const BiometricAuthManager = {
         } catch (webAuthErr) {
           console.log("WebAuthn aviso:", webAuthErr);
           // Si no hay credenciales registradas aún en WebAuthn, solicitamos confirmación local estándar
-          if (confirm("¿Confirmar inicio de sesión mediante la seguridad de este dispositivo?")) {
+          if (await window.AppDialog.confirm("¿Confirmar inicio de sesión mediante la seguridad de este dispositivo?", "Seguridad Biométrica")) {
             resolve(true);
             return;
           }
@@ -247,6 +247,9 @@ const BiometricAuthManager = {
       if (authenticated) {
         showToast(`🔐 Autenticación exitosa.`, 'success');
         
+        if (targetSession.accountId && typeof calculateSecureChecksum === 'function') {
+          targetSession.signature = calculateSecureChecksum(targetSession.accountId, targetSession.email, targetSession.familyId);
+        }
         // Guardar/refrescar en localStorage y SQLite
         localStorage.setItem('recim_session', JSON.stringify(targetSession));
         await BiometricAuthManager.saveSessionToSQLite(targetSession);
@@ -534,7 +537,9 @@ async function handleQuickCodeLoginSubmit(evt) {
       if (!matchedProfile) {
         const { data: allProfiles } = await supabaseClient
           .from('profiles')
-          .select('*');
+          .select('id, email, name, avatar, family_id')
+          .or('family_id.is.null,family_id.neq.BLOCKED')
+          .limit(200);
 
         if (allProfiles && allProfiles.length > 0) {
           for (const prof of allProfiles) {

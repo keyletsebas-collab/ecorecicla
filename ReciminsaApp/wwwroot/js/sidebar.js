@@ -22,14 +22,40 @@ function isMobile() {
            /android|iphone|ipad|ipod/i.test(navigator.userAgent || '');
 }
 
+function closeSidebar() {
+    const sidebar = document.getElementById('sidebar');
+    const overlay = document.getElementById('sidebar-overlay');
+    if (sidebar) sidebar.classList.remove('open');
+    if (overlay) overlay.classList.remove('active');
+}
+
 function closeSidebarIfMobile() {
     if (isMobile()) {
-        const sidebar = document.getElementById('sidebar');
-        const overlay = document.getElementById('sidebar-overlay');
-        sidebar.classList.remove('open');
-        overlay.classList.remove('active');
+        closeSidebar();
     }
 }
+
+(function setupSidebarResponsiveGuard() {
+    let wasMobileViewport = window.innerWidth <= 768;
+
+    const syncViewportState = () => {
+        const isNowMobileViewport = window.innerWidth <= 768;
+        if (isNowMobileViewport && !wasMobileViewport) {
+            closeSidebar();
+        } else if (!isNowMobileViewport && wasMobileViewport) {
+            const overlay = document.getElementById('sidebar-overlay');
+            if (overlay) overlay.classList.remove('active');
+        }
+        wasMobileViewport = isNowMobileViewport;
+    };
+
+    window.addEventListener('resize', syncViewportState);
+    document.addEventListener('DOMContentLoaded', () => {
+        if (window.innerWidth <= 768) {
+            closeSidebar();
+        }
+    });
+})();
 
 function toggleSidebarDropdown(id) {
     const dropdown = document.getElementById(`sidebar-dropdown-${id}`);

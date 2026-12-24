@@ -44,41 +44,14 @@ function generateEcoImpactPDFEngine(options = {}) {
         showToast('🌱 Generando Certificado Oficial de Impacto Ambiental...', 'info', 3000);
     }
 
-    // 2. Obtener la configuración corporativa (Registro de Empresa: Nombre, Logo, RNC, Teléfono, Correo, Dirección)
-    let settings = {};
-    if (typeof getSettings === 'function') {
-        settings = getSettings();
-    } else {
-        try {
-            const sessionStr = localStorage.getItem('recim_session');
-            let accountId = 'default';
-            if (sessionStr) accountId = JSON.parse(sessionStr).accountId || 'default';
-            const key = typeof userKey === 'function' ? userKey('recim_settings') : `recim_settings_${accountId}`;
-            settings = JSON.parse(localStorage.getItem(key) || '{}');
-            if (!settings.companyName) {
-                settings = JSON.parse(localStorage.getItem('recim_settings') || '{}');
-            }
-        } catch (_) {}
-    }
-
-    let companyName = settings.companyName || 'RECIMINSA';
-    let companyLogo = settings.companyLogo || settings.logoUrl || (typeof window !== 'undefined' ? window.DEFAULT_APP_LOGO : '') || '';
-    let rnc = settings.companyRNC || settings.rnc || settings.companyRnc || '';
-    let phone = settings.companyPhone || settings.phone || settings.userPhone || '';
-    let email = settings.companyEmail || settings.userEmail || '';
-    let address = settings.companyAddress || '';
-
-    if (typeof userKey === 'function') {
-        try {
-            const sharedSettings = JSON.parse(localStorage.getItem(userKey('recim_company_shared_settings')) || '{}');
-            if (sharedSettings.companyName) companyName = sharedSettings.companyName;
-            if (sharedSettings.companyRNC) rnc = sharedSettings.companyRNC;
-            if (sharedSettings.companyPhone) phone = sharedSettings.companyPhone;
-            if (sharedSettings.companyEmail) email = sharedSettings.companyEmail;
-            if (sharedSettings.companyAddress) address = sharedSettings.companyAddress;
-            if (sharedSettings.companyLogo) companyLogo = sharedSettings.companyLogo;
-        } catch (e) {}
-    }
+    // 2. Obtener la configuración corporativa (Registro de Empresa unificado para todos los usuarios)
+    const ecoProfile = (typeof getActiveCompanyProfileForPdf === 'function') ? getActiveCompanyProfileForPdf() : null;
+    let companyName = (ecoProfile && ecoProfile.companyName) || 'RECIMINSA';
+    let companyLogo = (ecoProfile && ecoProfile.companyLogo) || (typeof window !== 'undefined' ? window.DEFAULT_APP_LOGO : '') || '';
+    let rnc = (ecoProfile && ecoProfile.companyRNC) || '';
+    let phone = (ecoProfile && ecoProfile.companyTel) || '';
+    let email = (ecoProfile && ecoProfile.companyEmail) || '';
+    let address = (ecoProfile && ecoProfile.companyAddr) || '';
 
     const certId = certCode || (clientName ? generateClientCertCode(clientName) : `ECO-${Date.now().toString(36).toUpperCase().slice(-6)}`);
 
@@ -151,18 +124,36 @@ function generateEcoImpactPDFEngine(options = {}) {
 
     // --- B. CABECERA INSTITUCIONAL ---
     let logoDrawn = false;
+    let drawW = 32;
     if (companyLogo && (companyLogo.startsWith('data:image/') || companyLogo.includes('base64'))) {
         try {
             let logoFormat = 'PNG';
             if (companyLogo.includes('image/jpeg') || companyLogo.includes('image/jpg')) logoFormat = 'JPEG';
-            doc.addImage(companyLogo, logoFormat, 16, 16, 32, 14);
+            let imgW = 32;
+            let imgH = 14;
+            try {
+                if (typeof doc.getImageProperties === 'function') {
+                    const props = doc.getImageProperties(companyLogo);
+                    if (props && props.width > 0 && props.height > 0) {
+                        imgW = props.width;
+                        imgH = props.height;
+                    }
+                }
+            } catch (_) {}
+            const ratio = Math.min(28 / imgW, 14 / imgH);
+            drawW = +(imgW * ratio).toFixed(2);
+            const drawH = +(imgH * ratio).toFixed(2);
+            const logoY = +(16 + (14 - drawH) / 2).toFixed(2);
+            doc.setFillColor(255, 255, 255);
+            doc.rect(16, logoY, drawW, drawH, 'F');
+            doc.addImage(companyLogo, logoFormat, 16, logoY, drawW, drawH);
             logoDrawn = true;
         } catch (e) {
             console.error('Error dibujando logo en certificado:', e);
         }
     }
 
-    const textLeftX = logoDrawn ? 52 : 16;
+    const textLeftX = logoDrawn ? (16 + drawW + 4) : 16;
     doc.setFont('Helvetica', 'bold');
     doc.setFontSize(13);
     doc.setTextColor(6, 95, 70);
@@ -206,7 +197,7 @@ function generateEcoImpactPDFEngine(options = {}) {
     doc.setFillColor(16, 185, 129);
     doc.roundedRect((pageWidth / 2) - 25, 52, 50, 1.2, 0.6, 0.6, 'F');
 
-    doc.setFont('Helvetica', 'oblique');
+    doc.setFont('Helvetica', 'italic');
     doc.setFontSize(9);
     doc.setTextColor(71, 85, 105);
     doc.text("Otorgado solemnemente a la entidad o corporación:", pageWidth / 2, 59, { align: 'center' });

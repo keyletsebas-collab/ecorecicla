@@ -14,6 +14,9 @@ function saveCustomCodes(codes) {
   if (window.syncPushData) {
     window.syncPushData(true);
   }
+  if (typeof window.pushOpsCatalogsToFieldApi === 'function') {
+    window.pushOpsCatalogsToFieldApi();
+  }
 }
 
 // NOTE: Firebase sync is handled centrally by sync.js (syncPushData / syncPullData).
@@ -305,8 +308,8 @@ function handleCreateFamilyFromForm() {
   }
 }
 
-function handleDeleteFamily(id) {
-  if (!confirm('¿Estás seguro de eliminar esta familia? Los materiales asociados quedarán sin familia.')) return;
+async function handleDeleteFamily(id) {
+  if (!(await window.AppDialog.confirm('¿Estás seguro de eliminar esta familia? Los materiales asociados quedarán sin familia.', 'Eliminar Familia'))) return;
   deleteMaterialFamily(id);
   const container = document.getElementById('page-codigos');
   if (container) renderCodigosPage(container);
@@ -450,8 +453,8 @@ function handleAddCode() {
   askMaterialFamilyAssignment(name, code);
 }
 
-function handleDeleteCode(id) {
-  if (!confirm('¿Eliminar este código?')) return;
+async function handleDeleteCode(id) {
+  if (!(await window.AppDialog.confirm('¿Eliminar este código?', 'Eliminar Código'))) return;
   deleteMaterialCode(id);
   const listEl = document.getElementById('custom-codes-list');
   if (listEl) {

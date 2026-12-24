@@ -193,7 +193,7 @@ function renderHistoryPage(container) {
   const materials = (typeof getMaterialCodes === 'function') ? getMaterialCodes() : [];
 
   let materialSelectHtml = `
-    <select id="history-filter-material" class="form-select" style="width:auto;max-width:200px;" onchange="window.currentHistoryMaterialFilter = this.value; filterHistory();">
+    <select id="history-filter-material" class="form-select" style="width:auto;max-width:100%;" onchange="window.currentHistoryMaterialFilter = this.value; filterHistory();">
       <option value="all" ${currentMatFilter === 'all' ? 'selected' : ''}>${isEn ? 'Filter by Material/Family (All)' : 'Filtrar por Material/Familia (Todo)'}</option>
   `;
 
@@ -273,7 +273,7 @@ function renderHistoryPage(container) {
           <option value="finanzas">${isEn ? 'Finances' : 'Finanzas'}</option>
         </select>
         ${materialSelectHtml}
-        <input id="history-search" type="text" class="form-input" style="width:auto;min-width:200px;" placeholder="${t('hist.search')}" oninput="filterHistory()" />
+        <input id="history-search" type="text" class="form-input" style="width:auto;min-width:140px;flex:1 1 180px;max-width:100%;" placeholder="${t('hist.search')}" oninput="filterHistory()" />
         <button class="btn-secondary" onclick="exportFilteredHistoryToExcel()">${t('hist.export_excel')}</button>
         <input type="file" id="history-import-excel-input" accept=".xlsx, .xls" style="display:none;" onchange="handleHistoryImportExcel(this)" />
         <button class="btn-secondary" onclick="document.getElementById('history-import-excel-input').click()">${t('hist.import_excel')}</button>
@@ -564,7 +564,8 @@ function renderSingleInvoiceCard(inv) {
   const cardTitle = (isIngreso || isEgreso) ? (inv.concept) : (inv.id);
   let cardMeta = (isIngreso || isEgreso) ? (`Finanzas &bull; Categoría: ${inv.category || 'General'}`) : (`${inv.client || inv.company || '—'} &bull; ${t('hist.created')} ${formatDateTime(inv.createdAt)}`);
   if (inv.collaborator) {
-    cardMeta += ` &bull; 👤 Colaborador: ${inv.collaborator}`;
+    const cleanColab = String(inv.collaborator).replace(/\s*\|\s*(?:SUB|EXP|PLAN|ROLE):.*$/i, '').trim();
+    if (cleanColab) cardMeta += ` &bull; 👤 Colaborador: ${cleanColab}`;
   }
   if (!isIngreso && !isEgreso && (inv.payMethod || inv.paymentMethod)) {
     cardMeta += ` &bull; 💳 ${inv.payMethod || inv.paymentMethod}`;
@@ -592,6 +593,15 @@ function renderSingleInvoiceCard(inv) {
     `;
   }
 
+  const _histComp = (typeof getActiveCompanyProfileForPdf === 'function')
+    ? getActiveCompanyProfileForPdf()
+    : (typeof getSettings === 'function' ? getSettings() : {});
+  const _histCompName = _histComp.companyName || 'RECIMINSA, SRL';
+  const _histCompRnc = _histComp.companyRNC || '';
+  const _histCompTel = _histComp.companyTel || _histComp.companyPhone || '';
+  const _histCompEmail = _histComp.companyEmail || '';
+  const _histCompAddr = _histComp.companyAddr || _histComp.companyAddress || '';
+
   return `
   <div class="history-card" id="hcard-${inv.id}">
     <div class="history-card-header" onclick="toggleHistoryCard('${inv.id}')">
@@ -616,8 +626,9 @@ function renderSingleInvoiceCard(inv) {
     <div class="history-card-body">
       <div id="pdf-content-${inv.id}" class="pdf-export-container">
         <div class="pdf-only-header" style="display:none; text-align:center; padding-bottom:20px; border-bottom:2px solid #3b82f6; margin-bottom:20px;">
-           <h1 style="color:#3b82f6; margin:0;">RECIMINSA</h1>
-           <p style="margin:5px 0;">Gestión de Materiales Reciclables</p>
+           <h1 style="color:#3b82f6; margin:0;">${_histCompName}</h1>
+           <p style="margin:4px 0; font-size:0.85rem;">${[_histCompRnc ? 'RNC: ' + _histCompRnc : '', _histCompTel ? 'Tel: ' + _histCompTel : '', _histCompEmail ? 'Email: ' + _histCompEmail : ''].filter(Boolean).join(' | ')}</p>
+           ${_histCompAddr ? `<p style="margin:3px 0; font-size:0.8rem;">${_histCompAddr}</p>` : ''}
            <h2 style="margin:15px 0 5px 0;">${inv.typeName || inv.type.toUpperCase()}</h2>
            <p>ID: ${inv.id} | Fecha: ${formatDate(inv.date)}</p>
         </div>
@@ -633,7 +644,7 @@ function renderSingleInvoiceCard(inv) {
         ${totalsSection}
         ${inv.notes ? `<p style="margin-top:12px; font-size:0.83rem; color:var(--clr-text-secondary);">📝 ${inv.notes}</p>` : ''}
       </div>
-      <div style="margin-top:14px; display:flex; justify-content:flex-end; gap:8px;">
+      <div style="margin-top:14px; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
         ${(!isIngreso && !isEgreso) ? `
           <button class="btn-secondary" onclick="event.stopPropagation(); exportarExcelResiduos(${isBasica ? 'getAllHistoryItems' : 'getAllInvoices'}().find(i => i.id === '${inv.id}'))">📊 Excel</button>
           <button class="btn-secondary" onclick="event.stopPropagation(); generateInvoicePDF(${isBasica ? 'getAllHistoryItems' : 'getAllInvoices'}().find(i => i.id === '${inv.id}'))">📄 PDF</button>
@@ -781,23 +792,28 @@ function exportFilteredHistoryToExcel() {
 
     if (typeFilter === 'bitacoras') {
         exportBitacorasListToExcel(items);
+    } else if (typeFilter === 'finanzas') {
+        exportSelectedDataToExcel({ income: true, expenses: true });
     } else {
-        exportSelectedDataToExcel({ invoices: true }); 
+        exportSelectedDataToExcel({ invoices: true, income: true, expenses: true }); 
     }
 }
 
-function handleHistoryImportExcel(input) {
-  const file = input.files[0];
+async function handleHistoryImportExcel(input) {
+  const file = input && input.files && input.files[0];
   if (!file) return;
-  
-  if (confirm('¿Importar datos desde este archivo? Los datos actuales de ingresos, egresos y facturas podrían ser sobrescritos.')) {
+
+  const ok = (window.AppDialog && typeof window.AppDialog.confirm === 'function')
+    ? await window.AppDialog.confirm('¿Importar datos desde este archivo? Los datos actuales de ingresos, egresos y facturas podrían ser sobrescritos.', 'Importar Excel')
+    : confirm('¿Importar datos desde este archivo? Los datos actuales de ingresos, egresos y facturas podrían ser sobrescritos.');
+  if (ok) {
     if (typeof importExcelData === 'function') {
       importExcelData(file);
     } else {
       showToast('❌ Error: Función de importación no disponible.', 'error');
     }
   }
-  input.value = '';
+  if (input) input.value = '';
 }
 
 function shareInvoiceViaWhatsApp(invoiceId) {
@@ -816,7 +832,16 @@ function shareInvoiceViaWhatsApp(invoiceId) {
     totalFmt = 'RD$ ' + parseFloat(totalVal || 0).toFixed(2);
   }
 
-  const text = `Hola *${clientName}*,\n\nGracias por reciclar con nosotros. Aquí tienes el detalle de tu recibo/factura *${inv.id}* por un monto de *${totalFmt}*.\n\n_Un respiro al planeta, un residuo a la vez._`;
+  const comp = (typeof getActiveCompanyProfileForPdf === 'function')
+    ? getActiveCompanyProfileForPdf()
+    : (typeof getSettings === 'function' ? getSettings() : {});
+  const compHeader = [
+    `*${comp.companyName || 'Reciminsa SRL'}*`,
+    comp.companyRNC ? `RNC: ${comp.companyRNC}` : '',
+    (comp.companyTel || comp.companyPhone) ? `Tel: ${comp.companyTel || comp.companyPhone}` : '',
+    comp.companyEmail ? `Email: ${comp.companyEmail}` : ''
+  ].filter(Boolean).join(' | ');
+  const text = `Hola *${clientName}*,\n\n${compHeader}\n\nAquí tienes el detalle de tu factura *${inv.id}*${inv.ncf ? ` (NCF: ${inv.ncf})` : ''} por un monto de *${totalFmt}*.\n\n_${comp.companySlogan || 'Un respiro al planeta, un residuo a la vez.'}_`;
 
   if (window.AndroidNative && typeof window.AndroidNative.ShareText === 'function') {
     window.AndroidNative.ShareText(text, "Enviar Recibo");
@@ -934,12 +959,15 @@ function renderVisualDashboardCharts() {
   });
 
   // Bar Chart Title and Legend
+  const histLang = (getSettings().language) || 'es';
+  const incLbl = (t('hist.income') !== 'hist.income') ? t('hist.income') : (histLang === 'en' ? 'Income' : (histLang === 'pt' ? 'Receitas' : 'Ingresos'));
+  const expLbl = (t('hist.expenses') !== 'hist.expenses') ? t('hist.expenses') : (histLang === 'en' ? 'Expenses' : (histLang === 'pt' ? 'Despesas' : 'Egresos'));
   const barChartHtml = `
     <div style="flex:1; min-width:280px; display:flex; flex-direction:column; gap:10px;">
       <h4 style="margin:0; font-size:0.9rem; font-weight:700; color:var(--clr-text);">📈 ${t('hist.income_vs_expenses')}</h4>
       <div style="display:flex; gap:12px; font-size:0.75rem; font-weight:600; margin-bottom:4px;">
-        <span style="display:inline-flex; align-items:center; gap:6px;"><span style="width:10px; height:10px; border-radius:3px; background:#10b981; display:inline-block;"></span>${t('hist.income')}</span>
-        <span style="display:inline-flex; align-items:center; gap:6px;"><span style="width:10px; height:10px; border-radius:3px; background:#ef4444; display:inline-block;"></span>${t('hist.expenses')}</span>
+        <span style="display:inline-flex; align-items:center; gap:6px;"><span style="width:10px; height:10px; border-radius:3px; background:#10b981; display:inline-block;"></span>${incLbl}</span>
+        <span style="display:inline-flex; align-items:center; gap:6px;"><span style="width:10px; height:10px; border-radius:3px; background:#ef4444; display:inline-block;"></span>${expLbl}</span>
       </div>
       <svg width="100%" viewBox="0 0 380 180" style="background:var(--clr-surface-2); border:1px solid var(--clr-border); border-radius:8px;">
         <defs>

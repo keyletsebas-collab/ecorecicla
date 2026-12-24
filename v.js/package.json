@@ -1,0 +1,15 @@
+{
+  "name": "reciminsa-ops-field-vjs",
+  "version": "1.18.0-vjs",
+  "description": "Reciminsa Ops (Consola Administrativa sin Facturas) + API Gateway REST v1 + Reciminsa Field (Cliente Móvil INSERT-only)",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
+

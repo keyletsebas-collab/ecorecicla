@@ -63,13 +63,40 @@ async function syncSubscriptionToSupabase(state) {
         // The landing page expects the name column to have "Name | SUB:plan_id | EXP:timestamp"
         const cleanName = (session.name || 'Usuario').split(' | ')[0].trim();
         const newFormattedName = `${cleanName} | SUB:${state.plan || 'none'} | EXP:${state.expiresAt || 0}`;
+        if (session.name === newFormattedName) return;
+
+        if (typeof supabaseUrl !== 'undefined' && typeof supabaseKey !== 'undefined' && typeof fetch === 'function') {
+            const url = `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(session.accountId)}`;
+            const res = await fetch(url, {
+                method: 'PATCH',
+                keepalive: true,
+                headers: {
+                    'apikey': supabaseKey,
+                    'Authorization': `Bearer ${supabaseKey}`,
+                    'Content-Type': 'application/json',
+                    'Prefer': 'return=minimal'
+                },
+                body: JSON.stringify({ name: newFormattedName })
+            });
+            await res.text().catch(() => {});
+            if (!res.ok) {
+                console.error("Error syncing subscription to Supabase:", res.status);
+            } else if (typeof updateCurrentSession === 'function') {
+                updateCurrentSession({ name: newFormattedName });
+            }
+            return;
+        }
 
         const { error } = await supabaseClient
             .from('profiles')
             .update({ name: newFormattedName })
             .eq('id', session.accountId);
             
-        if (error) console.error("Error syncing subscription to Supabase:", error);
+        if (error) {
+            console.error("Error syncing subscription to Supabase:", error);
+        } else if (typeof updateCurrentSession === 'function') {
+            updateCurrentSession({ name: newFormattedName });
+        }
     } catch (e) {
         console.error("Failed to parse session for Supabase sync:", e);
     }
@@ -210,7 +237,7 @@ function renderClonedLock(container, verification) {
             <span style="font-size: 4rem; display: block; margin-bottom: 20px; filter: drop-shadow(0 0 10px rgba(239,68,68,0.5));">⚠️</span>
             <h2 style="font-size: 1.4rem; font-weight: 800; text-transform: uppercase; color: #ef4444; letter-spacing: 0.05em; margin-bottom: 12px; font-family:'Outfit', sans-serif;">Dispositivo no Autorizado</h2>
             <p style="font-size: 0.88rem; color: #cbd5e1; line-height: 1.5; margin-bottom: 24px;">
-                Para garantizar la seguridad y evitar la <b>clonación de cuentas</b>, tu licencia de <b>Reciminsaap</b> está vinculada de forma exclusiva a otro dispositivo móvil.
+                Para garantizar la seguridad y evitar la <b>clonación de cuentas</b>, tu licencia de <b>Reciminsa Ops</b> está vinculada de forma exclusiva a otro dispositivo móvil.
             </p>
             
             <div style="background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px; padding: 15px; text-align: left; font-family: monospace; font-size: 0.75rem; margin-bottom: 24px;">
@@ -233,8 +260,8 @@ function renderClonedLock(container, verification) {
 }
 
 // Allows testing deactivation
-function resetRegisteredDeviceForTesting() {
-    const confirmation = confirm("¿Deseas revincular esta cuenta a este dispositivo?\n\nEsto desvinculará el dispositivo anterior.");
+async function resetRegisteredDeviceForTesting() {
+    const confirmation = await window.AppDialog.confirm("¿Deseas revincular esta cuenta a este dispositivo?\n\nEsto desvinculará el dispositivo anterior.", "Revincular Dispositivo");
     if (!confirmation) return;
 
     const state = getSubscriptionState();
@@ -304,7 +331,7 @@ function renderPaywallLock(container) {
             <!-- Paywall Header -->
             <div style="text-align:center; margin-bottom:5px;">
                 <div style="width: 50px; height: 50px; background: #10b981; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; color: black; margin: 0 auto 12px; font-weight:800; box-shadow:0 0 15px rgba(16,185,129,0.3);">♻️</div>
-                <h2 style="font-family:'Outfit', sans-serif; font-size:1.5rem; font-weight:800; margin:0;">Reciminsaap Premium</h2>
+                <h2 style="font-family:'Outfit', sans-serif; font-size:1.5rem; font-weight:800; margin:0;">Reciminsa Ops Premium</h2>
                 <p style="color:#94a3b8; font-size:0.8rem; margin-top:4px;">Activa tu plan de suscripción para acceder a la facturación y bitácoras del sistema.</p>
             </div>
 
@@ -390,7 +417,7 @@ function initPayPalButtons() {
                         amount: {
                             value: priceUSD
                         },
-                        description: `Suscripción Reciminsaap: ${selectedPlan.name}`
+                        description: `Suscripción Reciminsa Ops: ${selectedPlan.name}`
                     }]
                 });
             },
@@ -620,7 +647,7 @@ async function sendSubscriptionEmailNotification(state) {
             appToken: APP_SECURITY_TOKEN,
             action: 'email',
             to: userEmail,
-            subject: '🔔 Licencia de Reciminsaap Premium Activada',
+            subject: '🔔 Licencia de Reciminsa Ops Premium Activada',
             htmlBody: `
               <div style="font-family: Arial, sans-serif; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #e0e0e0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 10px rgba(0,0,0,0.05);">
                 <div style="background: linear-gradient(135deg, #10b981, #059669); padding: 25px; text-align: center;">
@@ -628,7 +655,7 @@ async function sendSubscriptionEmailNotification(state) {
                 </div>
                 <div style="padding: 25px;">
                   <p style="font-size: 16px; margin: 0 0 15px 0;">Hola <strong>${userName}</strong>,</p>
-                  <p style="font-size: 14px; line-height: 1.5; color: #475569; margin: 0 0 20px 0;">Queremos informarte que la licencia premium para tu cuenta de <strong>Reciminsaap</strong> ha sido activada en tu dispositivo. A continuación, te compartimos los detalles de tu plan:</p>
+                  <p style="font-size: 14px; line-height: 1.5; color: #475569; margin: 0 0 20px 0;">Queremos informarte que la licencia premium para tu cuenta de <strong>Reciminsa Ops</strong> ha sido activada en tu dispositivo. A continuación, te compartimos los detalles de tu plan:</p>
                   
                   <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
                     <tr style="border-bottom: 1px solid #f1f5f9;">
@@ -660,7 +687,7 @@ async function sendSubscriptionEmailNotification(state) {
                 </div>
               </div>
             `,
-            textBody: `Hola ${userName},\n\nTu suscripción premium a Reciminsaap ha sido activada con éxito.\n\nDetalles:\n- Plan: ${planLabel}\n- Centro de Costos: ${state.costCenter}\n- Vencimiento: ${expiresText}\n- Firma Dispositivo: ${state.registeredDeviceId}\n\nGracias por utilizar Reciminsa App.`
+            textBody: `Hola ${userName},\n\nTu suscripción premium a Reciminsa Ops ha sido activada con éxito.\n\nDetalles:\n- Plan: ${planLabel}\n- Centro de Costos: ${state.costCenter}\n- Vencimiento: ${expiresText}\n- Firma Dispositivo: ${state.registeredDeviceId}\n\nGracias por utilizar Reciminsa Ops.`
         };
 
         await fetch(scriptUrl, {

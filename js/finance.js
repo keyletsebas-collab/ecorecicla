@@ -21,6 +21,64 @@ function addFinanceEntry(type, entry) {
 // NOTE: Firebase sync is handled centrally by sync.js (syncPushData / syncPullData).
 // Do NOT add on('value') listeners here — they bypass delete logic and restore deleted data.
 
+function _finLang() {
+  try {
+    return (typeof getSettings === 'function' ? getSettings().language : null) || 'es';
+  } catch (_) {
+    return 'es';
+  }
+}
+
+function _finText(key, es, en, pt) {
+  if (typeof t === 'function') {
+    const val = t(key);
+    if (val && val !== key) return val;
+  }
+  const lang = _finLang();
+  if (lang === 'en') return en;
+  if (lang === 'pt') return pt || es;
+  return es;
+}
+
+function _translateFinanceCategory(cat) {
+  if (!cat) return '—';
+  const key = 'cat.' + cat;
+  if (typeof t === 'function') {
+    const val = t(key);
+    if (val && val !== key) return val;
+  }
+  const extra = {
+    'Ventas': { es: 'Ventas', en: 'Sales', pt: 'Vendas' },
+    'Compras': { es: 'Compras', en: 'Purchases', pt: 'Compras' },
+    'General': { es: 'General', en: 'General', pt: 'Geral' }
+  };
+  if (extra[cat]) {
+    const lang = _finLang();
+    return extra[cat][lang] || extra[cat].es;
+  }
+  return cat;
+}
+
+function exportFinanceEntriesExcel(type) {
+  if (typeof window.exportFinanceToExcel === 'function') {
+    window.exportFinanceToExcel(type);
+  } else if (typeof showToast === 'function') {
+    showToast('❌ Exportador Excel no disponible', 'error');
+  }
+}
+
+function exportFinanceEntriesPDF(type) {
+  const baseKey = type === 'ingreso' ? 'recim_ingresos' : 'recim_egresos';
+  const entries = JSON.parse(localStorage.getItem(userKey(baseKey)) || '[]');
+  if (typeof window.generateFinancePDF === 'function') {
+    window.generateFinancePDF(type, entries);
+  } else if (typeof showToast === 'function') {
+    showToast('❌ Generador PDF no disponible', 'error');
+  }
+}
+window.exportFinanceEntriesExcel = exportFinanceEntriesExcel;
+window.exportFinanceEntriesPDF = exportFinanceEntriesPDF;
+
 // ---- Category breakdown renderer ----
 function renderCategoryBreakdown(entries, isIncome) {
   if (entries.length === 0) return '';
@@ -40,9 +98,9 @@ function renderCategoryBreakdown(entries, isIncome) {
       const pct = Math.round((amt / grand) * 100);
       return `
       <div style="margin-bottom:10px;">
-        <div style="display:flex;justify-content:space-between;font-size:0.82rem;margin-bottom:4px;">
-          <span style="font-weight:600;">${t('cat.' + cat) || cat}</span>
-          <span style="color:var(--clr-text-muted);">${formatMoney(amt)} <span style="font-size:0.75rem;">(${pct}%)</span></span>
+        <div style="display:flex;justify-content:space-between;font-size:0.82rem;margin-bottom:4px;gap:8px;">
+          <span style="font-weight:600;">${_translateFinanceCategory(cat)}</span>
+          <span style="color:var(--clr-text-muted);white-space:nowrap;">${formatMoney(amt)} <span style="font-size:0.75rem;">(${pct}%)</span></span>
         </div>
         <div style="background:var(--clr-surface-3);border-radius:4px;height:7px;overflow:hidden;">
           <div style="height:100%;background:${color};width:${pct}%;transition:width .4s;"></div>
@@ -51,7 +109,7 @@ function renderCategoryBreakdown(entries, isIncome) {
     }).join('');
   return `
     <div class="card" style="margin-bottom:16px;">
-      <h3 class="section-title" style="margin-bottom:14px;font-size:0.95rem;">📊 ${t('fin.by_category')}</h3>
+      <h3 class="section-title" style="margin-bottom:14px;font-size:0.95rem;">📊 ${_finText('fin.by_category', 'Por Categoría', 'By Category', 'Por Categoria')}</h3>
       ${rows}
     </div>`;
 }
@@ -67,40 +125,48 @@ function renderIngresosPage(container) {
   const total = entries.reduce((s, e) => s + (typeof getConvertedAmount === 'function' ? getConvertedAmount(e.amount, e.currency) : (e.amount || 0)), 0);
 
   container.innerHTML = `
-    <div class="page-header">
+    <div class="page-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
       <div>
         <h2 class="section-title">${t('inc.title')}</h2>
         <p class="section-subtitle">${t('inc.subtitle')}</p>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn-secondary" onclick="exportFinanceEntriesExcel('ingreso')" style="padding:8px 14px; font-size:0.84rem;">
+          📊 ${_finText('fin.export_excel', 'Exportar Excel', 'Export Excel', 'Exportar Excel')}
+        </button>
+        <button type="button" class="btn-secondary" onclick="exportFinanceEntriesPDF('ingreso')" style="padding:8px 14px; font-size:0.84rem;">
+          📄 ${_finText('fin.export_pdf', 'Exportar PDF', 'Export PDF', 'Exportar PDF')}
+        </button>
       </div>
     </div>
 
     <div class="finance-grid">
       <!-- Form -->
-      <div class="card card--elevated">
+      <div class="card card--elevated" style="min-width:0;">
         <h3 class="section-title" style="margin-bottom:16px;">${t('inc.new')}</h3>
         <form onsubmit="handleAddIncome(event)" style="display:flex;flex-direction:column;gap:14px;">
           <div class="form-group">
             <label class="form-label">${t('lbl.concept')}</label>
             <input id="inc-concept" type="text" class="form-input" placeholder="${t('inc.concept_ph')}" required />
           </div>
-          <div class="form-row">
-            <div class="form-group">
+          <div class="form-row" style="grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));">
+            <div class="form-group" style="min-width:0;">
               <label class="form-label">${t('lbl.amount')} (${getCurrency().symbol})</label>
-              <input id="inc-amount" type="number" class="form-input" placeholder="0.00" min="0" step="0.01" required />
+              <input id="inc-amount" type="number" class="form-input" placeholder="0.00" min="0" step="0.01" style="min-width:0; width:100%;" required />
             </div>
-            <div class="form-group">
+            <div class="form-group" style="min-width:0;">
               <label class="form-label">${t('lbl.date')}</label>
-              <input id="inc-date" type="date" class="form-input" value="${new Date().toISOString().split('T')[0]}" required />
+              <input id="inc-date" type="date" class="form-input" value="${new Date().toISOString().split('T')[0]}" style="min-width:0 !important; width:100%;" required />
             </div>
           </div>
           <div class="form-group">
             <label class="form-label">${t('lbl.category')}</label>
             <select id="inc-category" class="form-select">
-              ${INCOME_CATEGORIES_KEYS.map(c => `<option value="${c}">${t('cat.' + c)}</option>`).join('')}
+              ${INCOME_CATEGORIES_KEYS.map(c => `<option value="${c}">${_translateFinanceCategory(c)}</option>`).join('')}
             </select>
           </div>
           <div class="form-group">
-            <label class="form-label">${t('lbl.notes')} (${t('fin.optional')})</label>
+            <label class="form-label">${t('lbl.notes')} (${_finText('fin.optional', 'opcional', 'optional', 'opcional')})</label>
             <input id="inc-notes" type="text" class="form-input" placeholder="${t('fin.observations_ph')}" />
           </div>
           <button type="submit" class="btn-primary">${t('inc.btn')}</button>
@@ -108,7 +174,7 @@ function renderIngresosPage(container) {
       </div>
 
       <!-- Summary + List -->
-      <div>
+      <div style="min-width:0;">
         <div class="stat-card" style="margin-bottom:16px;">
           <div class="stat-label">${t('inc.total')}</div>
           <div class="stat-value stat-value--green">${formatMoney(total)}</div>
@@ -151,40 +217,48 @@ function renderEgresosPage(container) {
   const total = entries.reduce((s, e) => s + (typeof getConvertedAmount === 'function' ? getConvertedAmount(e.amount, e.currency) : (e.amount || 0)), 0);
 
   container.innerHTML = `
-    <div class="page-header">
+    <div class="page-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
       <div>
         <h2 class="section-title">${t('exp.title')}</h2>
         <p class="section-subtitle">${t('exp.subtitle')}</p>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn-secondary" onclick="exportFinanceEntriesExcel('egreso')" style="padding:8px 14px; font-size:0.84rem;">
+          📊 ${_finText('fin.export_excel', 'Exportar Excel', 'Export Excel', 'Exportar Excel')}
+        </button>
+        <button type="button" class="btn-secondary" onclick="exportFinanceEntriesPDF('egreso')" style="padding:8px 14px; font-size:0.84rem;">
+          📄 ${_finText('fin.export_pdf', 'Exportar PDF', 'Export PDF', 'Exportar PDF')}
+        </button>
       </div>
     </div>
 
     <div class="finance-grid">
       <!-- Form -->
-      <div class="card card--elevated">
+      <div class="card card--elevated" style="min-width:0;">
         <h3 class="section-title" style="margin-bottom:16px;">${t('exp.new')}</h3>
         <form onsubmit="handleAddExpense(event)" style="display:flex;flex-direction:column;gap:14px;">
           <div class="form-group">
             <label class="form-label">${t('lbl.concept')}</label>
             <input id="exp-concept" type="text" class="form-input" placeholder="${t('exp.concept_ph')}" required />
           </div>
-          <div class="form-row">
-            <div class="form-group">
+          <div class="form-row" style="grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));">
+            <div class="form-group" style="min-width:0;">
               <label class="form-label">${t('lbl.amount')} (${getCurrency().symbol})</label>
-              <input id="exp-amount" type="number" class="form-input" placeholder="0.00" min="0" step="0.01" required />
+              <input id="exp-amount" type="number" class="form-input" placeholder="0.00" min="0" step="0.01" style="min-width:0; width:100%;" required />
             </div>
-            <div class="form-group">
+            <div class="form-group" style="min-width:0;">
               <label class="form-label">${t('lbl.date')}</label>
-              <input id="exp-date" type="date" class="form-input" value="${new Date().toISOString().split('T')[0]}" required />
+              <input id="exp-date" type="date" class="form-input" value="${new Date().toISOString().split('T')[0]}" style="min-width:0 !important; width:100%;" required />
             </div>
           </div>
           <div class="form-group">
             <label class="form-label">${t('lbl.category')}</label>
             <select id="exp-category" class="form-select">
-              ${EXPENSE_CATEGORIES_KEYS.map(c => `<option value="${c}">${t('cat.' + c)}</option>`).join('')}
+              ${EXPENSE_CATEGORIES_KEYS.map(c => `<option value="${c}">${_translateFinanceCategory(c)}</option>`).join('')}
             </select>
           </div>
           <div class="form-group">
-            <label class="form-label">${t('lbl.notes')} (${t('fin.optional')})</label>
+            <label class="form-label">${t('lbl.notes')} (${_finText('fin.optional', 'opcional', 'optional', 'opcional')})</label>
             <input id="exp-notes" type="text" class="form-input" placeholder="${t('fin.observations_ph')}" />
           </div>
           <button type="submit" class="btn-primary" style="background:linear-gradient(135deg,#ef4444,#b91c1c);box-shadow:0 4px 15px rgba(239,68,68,0.3);">${t('exp.btn')}</button>
@@ -192,7 +266,7 @@ function renderEgresosPage(container) {
       </div>
 
       <!-- Summary + List -->
-      <div>
+      <div style="min-width:0;">
         <div class="stat-card" style="margin-bottom:16px;border-color:rgba(239,68,68,0.2);">
           <div class="stat-label">${t('exp.total')}</div>
           <div class="stat-value stat-value--red">${formatMoney(total)}</div>
@@ -241,7 +315,7 @@ function renderFinanceList(entries, type) {
       <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--clr-surface-3);border-radius:var(--r-sm);border:1px solid var(--clr-border);">
         <div style="flex:1;min-width:0;">
           <div style="font-size:0.88rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${e.concept}</div>
-          <div style="font-size:0.75rem;color:var(--clr-text-muted);">${formatDate(e.date)} &bull; ${(t('cat.' + e.category) !== 'cat.' + e.category ? t('cat.' + e.category) : e.category) || '—'}${e.notes ? ' &bull; ' + e.notes : ''}</div>
+          <div style="font-size:0.75rem;color:var(--clr-text-muted);">${formatDate(e.date)} &bull; ${_translateFinanceCategory(e.category)}${e.notes ? ' &bull; ' + e.notes : ''}</div>
         </div>
         <div style="font-weight:700;color:${isIncome ? 'var(--clr-primary-light)' : '#f87171'};white-space:nowrap;">
           ${isIncome ? '+' : '-'}${formatMoney(e.amount, e.currency || 'DOP')}

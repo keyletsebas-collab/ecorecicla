@@ -3,7 +3,7 @@
 // v14: Upgrade Excel exports with styling, currencies, auto column widths, formulas
 // =============================================
 
-const CACHE_NAME = 'reciminsaap-v26';
+const CACHE_NAME = 'reciminsaap-ops-v27';
 
 const SAME_ORIGIN_ASSETS = [
   './',
@@ -18,7 +18,9 @@ const SAME_ORIGIN_ASSETS = [
   './js/i18n.js',
   './js/materials.js',
   './js/clients.js',
+  './js/collaborators.js',
   './js/bitacoras.js',
+  './js/telemetry-ops.js',
   './js/invoices.js',
   './js/history.js',
   './js/finance.js',
@@ -73,6 +75,18 @@ self.addEventListener('fetch', event => {
   // 2. NEVER intercept cross-origin requests (Supabase, Google, CDNs, fonts…)
   //    Just returning here lets the browser handle them natively with no SW interference.
   if (url.origin !== self.location.origin) return;
+
+  // 2.5 NEVER intercept API Gateway (/api/*) or Reciminsa Field (/field*, /reciminsa-field*)
+  //     so live GPS telemetry (/api/v1/ops/fleet) and pending bitácoras are never frozen in cache.
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/field' ||
+    url.pathname.startsWith('/field/') ||
+    url.pathname === '/reciminsa-field' ||
+    url.pathname.startsWith('/reciminsa-field/')
+  ) {
+    return;
+  }
 
   // 3. Same-origin assets: Cache First → Network fallback
   event.respondWith(

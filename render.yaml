@@ -1,0 +1,21 @@
+# Render Blueprint — Reciminsa Ops & Field API Gateway (Plan Free 24/7 + Supabase Cloud Store)
+# Despliegue en 1 clic: https://render.com/deploy?repo=https://github.com/keyletsebas-collab/ecorecicla&branch=v.js
+services:
+  - type: web
+    name: reciminsa-ops-api
+    runtime: node
+    plan: free
+    region: virginia
+    branch: v.js
+    rootDir: v.js
+    buildCommand: "node --check server.js && node --check api/v1.js"
+    startCommand: "node server.js"
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GATEWAY_STORE_CLOUD_ID
+        value: vjs_gateway_store_v2
+      - key: MAX_TRACKING_POINTS
+        value: "5000"

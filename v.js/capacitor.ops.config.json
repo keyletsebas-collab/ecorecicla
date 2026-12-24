@@ -1,0 +1,15 @@
+{
+  "appId": "do.reciminsa.ops",
+  "appName": "Reciminsa Ops",
+  "webDir": ".",
+  "bundledWebRuntime": false,
+  "android": {
+    "buildOptions": {
+      "keystorePath": "reciminsa-ops-release.jks",
+      "keystoreAlias": "reciminsa-ops-admin",
+      "releaseType": "APK"
+    }
+  },
+  "description": "Consola administrativa Reciminsa Ops (edición v.js sin módulo de Facturas). Firma independiente do.reciminsa.ops."
+}
+

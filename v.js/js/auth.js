@@ -30,12 +30,10 @@ function userKey(baseKey) {
       if (user && user.accountId) {
         if (typeof calculateSecureChecksum === 'function') {
           const expectedSig = calculateSecureChecksum(user.accountId, user.email, user.familyId);
-          if (user.signature !== expectedSig) {
-            // Auto-heal signature smoothly without logging the user out
-            user.signature = expectedSig;
-            try {
-              localStorage.setItem('recim_session', JSON.stringify(user));
-            } catch (_) {}
+          if (!user.signature || user.signature !== expectedSig) {
+            console.warn('⛔ Firma de sesión inválida en userKey. Limpiando sesión manipulada.');
+            try { localStorage.removeItem('recim_session'); } catch (_) {}
+            return baseKey;
           }
         }
         const scope = user.familyId ? `family_${user.familyId}` : user.accountId;
@@ -181,23 +179,43 @@ function togglePassword(inputId, btn) {
 // EMAIL / PHONE LOGIN
 // =============================================
 
+function formatAuthError(err, prefix = '') {
+  const raw = (err && (err.message || err.error_description || err.details || err.hint)) ? String(err.message || err.error_description || err.details || err.hint) : String(err || '');
+  const isNetworkErr = (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+    /failed to fetch|networkerror|network request failed|err_name_not_resolved|load failed|fetch|timeout|econnrefused|supabase no est/i.test(raw);
+  if (isNetworkErr) {
+    return (typeof t === 'function' && t('auth.network_error') !== 'auth.network_error')
+      ? t('auth.network_error')
+      : 'No se pudo conectar con el servidor. Verifica tu conexión a internet e inténtalo de nuevo.';
+  }
+  return prefix ? `${prefix}${raw}` : raw;
+}
+
 async function handleLogin(evt) {
   evt.preventDefault();
   const identifier = document.getElementById('login-email').value.trim().toLowerCase();
   const password = document.getElementById('login-password').value;
   const errorEl = document.getElementById('login-error');
   const btn = document.getElementById('login-btn');
+  const btnSpan = btn.querySelector('span');
+  const originalLabel = btnSpan ? btnSpan.textContent : 'Iniciar Sesión';
 
   const resetBtn = () => {
-    btn.querySelector('span')?.classList.remove('hidden');
+    if (btnSpan) {
+      btnSpan.textContent = originalLabel;
+      btnSpan.classList.remove('hidden');
+    }
     btn.querySelector('.btn-spinner')?.classList.add('hidden');
     btn.disabled = false;
   };
 
   errorEl.classList.add('hidden');
 
-  btn.querySelector('span').classList.add('hidden');
-  btn.querySelector('.btn-spinner').classList.remove('hidden');
+  if (btnSpan) {
+    btnSpan.textContent = (typeof t === 'function' && t('auth.logging_in') !== 'auth.logging_in') ? t('auth.logging_in') : 'Iniciando sesión...';
+    btnSpan.classList.remove('hidden');
+  }
+  btn.querySelector('.btn-spinner')?.classList.remove('hidden');
   btn.disabled = true;
 
   setTimeout(async () => {
@@ -269,6 +287,7 @@ async function handleLogin(evt) {
         provider: 'email',
         accountId: data.id,
         familyId: data.family_id || null,
+        ...(data.role ? { role: data.role } : {}),
         lastOnlineValidation: Date.now()
       };
 
@@ -277,10 +296,11 @@ async function handleLogin(evt) {
       }
 
       // Guardar sesión en localStorage y SQLite
+      const displayName = (data.name || 'Usuario').split(' | ')[0].trim();
       localStorage.setItem('recim_session', JSON.stringify(session));
       try {
         localStorage.setItem('recim_saved_account', JSON.stringify({
-          name: data.name,
+          name: displayName,
           email: data.email,
           avatar: session.avatar,
           role: data.role || 'Usuario'
@@ -289,14 +309,15 @@ async function handleLogin(evt) {
       if (typeof BiometricAuthManager !== 'undefined') {
         BiometricAuthManager.saveSessionToSQLite(session);
       }
-      showToast(`✅ Bienvenido de nuevo, ${data.name}`, 'success');
+      const welcomeLabel = (typeof t === 'function' && t('auth.welcome_back') !== 'auth.welcome_back') ? t('auth.welcome_back') : 'Bienvenido de nuevo';
+      showToast(`${welcomeLabel}, ${displayName}`, 'success');
       
       resetBtn();
       initApp(session);
     } catch (err) {
       console.error('Login error:', err);
       resetBtn();
-      errorEl.textContent = 'Error al iniciar sesión: ' + (err.message || err);
+      errorEl.textContent = formatAuthError(err, 'Error al iniciar sesión: ');
       errorEl.classList.remove('hidden');
     }
   }, 800);
@@ -395,7 +416,7 @@ async function handleSignup(evt) {
     } catch (err) {
       console.error('Signup error:', err);
       resetBtn();
-      errorEl.textContent = 'Error al registrar cuenta: ' + (err.message || err);
+      errorEl.textContent = formatAuthError(err, 'Error al registrar cuenta: ');
       errorEl.classList.remove('hidden');
     }
   }, 900);
@@ -566,7 +587,7 @@ async function handleVerifySignup(evt) {
     initApp(session);
   } catch (err) {
     console.error('Error finalizando el registro:', err);
-    errorEl.textContent = 'Error al crear cuenta: ' + (err.message || err);
+    errorEl.textContent = formatAuthError(err, 'Error al crear cuenta: ');
     errorEl.classList.remove('hidden');
     resetBtn();
   }
@@ -760,7 +781,7 @@ async function handleForgotPassword(evt) {
       resetBtn();
     } catch (err) {
       console.error('Forgot password error:', err);
-      errorEl.textContent = 'Error al enviar código: ' + (err.message || err);
+      errorEl.textContent = formatAuthError(err, 'Error al enviar código: ');
       errorEl.classList.remove('hidden');
       resetBtn();
     }
@@ -941,7 +962,7 @@ async function handleResetPassword(evt) {
       backToLogin();
     } catch (err) {
       console.error('Password reset error:', err);
-      errorEl.textContent = 'Error al cambiar contraseña: ' + (err.message || err);
+      errorEl.textContent = formatAuthError(err, 'Error al cambiar contraseña: ');
       errorEl.classList.remove('hidden');
       resetBtn();
     }

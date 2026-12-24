@@ -46,12 +46,13 @@ function getSubscriptionState() {
 // Save subscription state
 function saveSubscriptionState(state) {
     localStorage.setItem(userKey(SUBSCRIPTION_STATE_KEY), JSON.stringify(state));
-    syncSubscriptionToSupabase(state);
+    return syncSubscriptionToSupabase(state);
 }
 
 // Background sync to Supabase so the landing page can read the plan and expiration
 async function syncSubscriptionToSupabase(state) {
     if (typeof supabaseClient === 'undefined' || !supabaseClient) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     
     const sessionStr = localStorage.getItem('recim_session');
     if (!sessionStr) return;
@@ -64,12 +65,21 @@ async function syncSubscriptionToSupabase(state) {
         const cleanName = (session.name || 'Usuario').split(' | ')[0].trim();
         const newFormattedName = `${cleanName} | SUB:${state.plan || 'none'} | EXP:${state.expiresAt || 0}`;
 
+        // Skip redundant PATCH on boot if the formatted profile name is already up-to-date
+        if (session.name === newFormattedName) {
+            return;
+        }
+
         const { error } = await supabaseClient
             .from('profiles')
             .update({ name: newFormattedName })
             .eq('id', session.accountId);
             
-        if (error) console.error("Error syncing subscription to Supabase:", error);
+        if (error) {
+            console.error("Error syncing subscription to Supabase:", error);
+        } else if (typeof updateCurrentSession === 'function') {
+            updateCurrentSession({ name: newFormattedName });
+        }
     } catch (e) {
         console.error("Failed to parse session for Supabase sync:", e);
     }
@@ -233,8 +243,8 @@ function renderClonedLock(container, verification) {
 }
 
 // Allows testing deactivation
-function resetRegisteredDeviceForTesting() {
-    const confirmation = confirm("¿Deseas revincular esta cuenta a este dispositivo?\n\nEsto desvinculará el dispositivo anterior.");
+async function resetRegisteredDeviceForTesting() {
+    const confirmation = await window.AppDialog.confirm("¿Deseas revincular esta cuenta a este dispositivo?\n\nEsto desvinculará el dispositivo anterior.", "Revincular Dispositivo");
     if (!confirmation) return;
 
     const state = getSubscriptionState();

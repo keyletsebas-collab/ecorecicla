@@ -557,12 +557,8 @@ function renderNcfSequencesList() {
   // Obtener nombre de la empresa para la columna 'Asignado A'
   let companyName = 'Reciminsa SRL';
   try {
-    const s = JSON.parse(localStorage.getItem(userKey('recim_company_settings')) || '{}');
-    if (s.name) companyName = s.name;
-    else {
-      const d = localStorage.getItem(userKey('recim_company_name')) || localStorage.getItem('recim_company_name');
-      if (d) companyName = d;
-    }
+    const info = getCompanyInfoForInvoices();
+    if (info && info.name) companyName = info.name;
   } catch (_) {}
 
   if (keys.length === 0) {
@@ -795,8 +791,11 @@ function toggleNcfSequenceActive(tipo, isActive) {
   }
 }
 
-function deleteNcfSequence(tipo) {
-  if (!confirm(`¿Deseas eliminar la secuencia para ${tipo}?`)) return;
+async function deleteNcfSequence(tipo) {
+  const ok = (window.AppDialog && typeof window.AppDialog.confirm === 'function')
+    ? await window.AppDialog.confirm(`¿Deseas eliminar la secuencia para ${tipo}?`, 'Eliminar Secuencia NCF')
+    : confirm(`¿Deseas eliminar la secuencia para ${tipo}?`);
+  if (!ok) return;
   const seqs = getNcfSequences();
   delete seqs[tipo];
   saveNcfSequences(seqs);
@@ -806,8 +805,11 @@ function deleteNcfSequence(tipo) {
   if (typeof handleUnifiedNcfChange === 'function') handleUnifiedNcfChange();
 }
 
-function clearAllNcfSequences() {
-  if (!confirm('¿Deseas eliminar TODAS las secuencias del inventario de NCF para configurarlas desde cero?')) return;
+async function clearAllNcfSequences() {
+  const ok = (window.AppDialog && typeof window.AppDialog.confirm === 'function')
+    ? await window.AppDialog.confirm('¿Deseas eliminar TODAS las secuencias del inventario de NCF para configurarlas desde cero?', 'Vaciar Inventario NCF')
+    : confirm('¿Deseas eliminar TODAS las secuencias del inventario de NCF para configurarlas desde cero?');
+  if (!ok) return;
   saveNcfSequences({});
   showToast('Inventario de NCF vaciado', 'info');
   renderNcfSequencesList();
@@ -941,7 +943,7 @@ function renderUnifiedFacturaForm() {
           </select>
         </div>
         <div class="form-group" id="fac-ncf-group-unified" style="display: none;">
-          <label class="form-label">${t('inv.ncf_full')} <span class="text-muted" style="font-size:0.85em; font-weight:normal;">(${t('lbl.optional', 'Opcional')})</span></label>
+          <label class="form-label">${t('inv.ncf_full')} <span class="text-muted" style="font-size:0.85em; font-weight:normal;">(${t('fin.optional') !== 'fin.optional' ? t('fin.optional') : 'opcional'})</span></label>
           <input id="fac-ncf-unified" type="text" class="form-input" placeholder="${t('inv.ncf_ph')}" maxlength="13" onchange="padNcfUnified(this)" onkeyup="if(event.key==='Enter') padNcfUnified(this)" />
         </div>
       </div>
@@ -977,19 +979,22 @@ function renderUnifiedFacturaForm() {
           <label class="form-label">${t('inv.collaborator')}</label>
           <select id="fac-colab-unified" class="form-select">
             ${(function() {
+              const cleanName = (raw) => String(raw || '').replace(/\s*\|\s*(?:SUB|EXP|PLAN|ROLE):.*$/i, '').trim();
               let sessionUser = '';
               try {
                 const s = JSON.parse(localStorage.getItem('recim_session') || '{}');
-                sessionUser = s.name || (s.email ? s.email.split('@')[0] : '');
+                sessionUser = cleanName(s.name) || (s.email ? s.email.split('@')[0] : '');
               } catch(e) {}
               const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
-              let options = `<option value="">${t('inv.no_collaborator', '-- Sin colaborador --')}</option>`;
+              const noColabLabel = (t('inv.no_collaborator') !== 'inv.no_collaborator') ? t('inv.no_collaborator') : '-- Sin colaborador --';
+              let options = `<option value="">${noColabLabel}</option>`;
               if (sessionUser) {
                 options += `<option value="${sessionUser}">${sessionUser} (Usuario actual)</option>`;
               }
               colabs.forEach(c => {
-                if (c.name !== sessionUser) {
-                  options += `<option value="${c.name}">${c.name} (${c.role || 'Colaborador'})</option>`;
+                const cName = cleanName(c.name);
+                if (cName && cName !== sessionUser) {
+                  options += `<option value="${cName}">${cName} (${c.role || 'Colaborador'})</option>`;
                 }
               });
               return options;
@@ -1008,7 +1013,7 @@ function renderUnifiedFacturaForm() {
 
       <div style="margin-top:10px; display:flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
          <button class="btn-secondary" onclick="addFacEntryRowUnified()" style="margin-bottom:0;" type="button">
-           ➕ ${t('inv.add_item')}
+           ${String(t('inv.add_item')).startsWith('➕') ? t('inv.add_item') : '➕ ' + t('inv.add_item')}
          </button>
          <div id="fac-totals-unified" style="text-align:right;">
             <div class="subtotal-label" style="font-size:0.9rem; color:var(--clr-text-muted);">Subtotal: ${formatMoney(0)}</div>
@@ -1044,7 +1049,7 @@ function renderUnifiedFacturaForm() {
       </div>
 
       <div style="display:flex; gap:10px; margin-top:30px;">
-        <button class="btn-primary" onclick="saveFacturaUnified()" style="flex:2;" type="button">💾 ${t('inv.save_invoice')}</button>
+        <button class="btn-primary" onclick="saveFacturaUnified()" style="flex:2;" type="button">${String(t('inv.save_invoice')).startsWith('💾') ? t('inv.save_invoice') : '💾 ' + t('inv.save_invoice')}</button>
         <button class="btn-outline" onclick="initUnifiedFacturaForm()" style="flex:1;" type="button">${t('inv.clear_form')}</button>
       </div>
     </div>
@@ -2008,8 +2013,11 @@ function printQuotePDF(quoteId) {
   }
 }
 
-function deleteQuote(quoteId) {
-  if (!confirm(`¿Eliminar la cotización ${quoteId}?`)) return;
+async function deleteQuote(quoteId) {
+  const ok = (window.AppDialog && typeof window.AppDialog.confirm === 'function')
+    ? await window.AppDialog.confirm(`¿Eliminar la cotización ${quoteId}?`, 'Eliminar Cotización')
+    : confirm(`¿Eliminar la cotización ${quoteId}?`);
+  if (!ok) return;
   const list = getAllQuotes().filter(q => q.id !== quoteId);
   localStorage.setItem(userKey('recim_quotes'), JSON.stringify(list));
   initQuotesView();
@@ -2190,7 +2198,7 @@ function initDispatchesView() {
             <label class="form-label">Factura Asociada (Opcional)</label>
             <select id="disp-invoice-ref" class="form-select" onchange="autofillDispatchFromInvoice(this.value)">
               <option value="">-- Sin factura asociada --</option>
-              ${invoices.map(inv => `<option value="${inv.id}">${inv.id} – ${inv.company}</option>`).join('')}
+              ${invoices.map(inv => `<option value="${inv.id}">${inv.id} – ${inv.company || inv.client || inv.clientName || inv.name || 'Sin cliente'}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -2379,8 +2387,11 @@ function printDispatchPDF(dispatchId) {
   }
 }
 
-function deleteDispatch(dispatchId) {
-  if (!confirm(`¿Eliminar el conduce ${dispatchId}?`)) return;
+async function deleteDispatch(dispatchId) {
+  const ok = (window.AppDialog && typeof window.AppDialog.confirm === 'function')
+    ? await window.AppDialog.confirm(`¿Eliminar el conduce ${dispatchId}?`, 'Eliminar Conduce')
+    : confirm(`¿Eliminar el conduce ${dispatchId}?`);
+  if (!ok) return;
   const list = getAllDispatches().filter(d => d.id !== dispatchId);
   localStorage.setItem(userKey('recim_dispatches'), JSON.stringify(list));
   initDispatchesView();
@@ -2421,13 +2432,14 @@ function autofillDispatchFromInvoice(invoiceId) {
   const invoices = getAllInvoices();
   const inv = invoices.find(i => i.id === invoiceId);
   if (inv) {
+    const clientLabel = inv.company || inv.client || inv.clientName || inv.name || '';
     const dest = document.getElementById('disp-dest');
     const addr = document.getElementById('disp-address');
-    if (dest) dest.value = inv.company || '';
+    if (dest) dest.value = clientLabel;
     if (addr && inv.address) addr.value = inv.address;
     const sel = document.getElementById('disp-client-select');
-    if (sel && inv.company) {
-      const opt = Array.from(sel.options).find(o => o.text.startsWith(inv.company));
+    if (sel && clientLabel) {
+      const opt = Array.from(sel.options).find(o => o.text.startsWith(clientLabel));
       if (opt) sel.value = opt.value;
     }
   }
@@ -2499,7 +2511,7 @@ function initReturnsView() {
             <label class="form-label">Factura de Referencia</label>
             <select id="ret-invoice-ref" class="form-select" onchange="autofillReturnFromInvoice(this.value)">
               <option value="">-- Seleccionar Factura --</option>
-              ${invoices.map(inv => `<option value="${inv.id}">${inv.id} – ${inv.company}</option>`).join('')}
+              ${invoices.map(inv => `<option value="${inv.id}">${inv.id} – ${inv.company || inv.client || inv.clientName || inv.name || 'Sin cliente'}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -2626,14 +2638,15 @@ function autofillReturnFromInvoice(invoiceId) {
   const invoices = getAllInvoices();
   const inv = invoices.find(i => i.id === invoiceId);
   if (inv) {
-    document.getElementById('ret-client').value = inv.company || '';
+    const clientLabel = inv.company || inv.client || inv.clientName || inv.name || '';
+    document.getElementById('ret-client').value = clientLabel;
     const sel = document.getElementById('ret-client-select');
-    if (sel && inv.company) {
-      const opt = Array.from(sel.options).find(o => o.text.startsWith(inv.company));
+    if (sel && clientLabel) {
+      const opt = Array.from(sel.options).find(o => o.text.startsWith(clientLabel));
       if (opt) sel.value = opt.value;
     }
     if (inv.items && inv.items.length > 0) {
-      document.getElementById('ret-material').value = inv.items[0].desc || '';
+      document.getElementById('ret-material').value = inv.items[0].desc || inv.items[0].name || '';
       document.getElementById('ret-qty').value = inv.items[0].qty || '';
       document.getElementById('ret-unit').value = inv.items[0].unit || 'lb';
     }
@@ -2686,8 +2699,11 @@ function handleSaveReturn() {
   }
 }
 
-function deleteReturn(returnId) {
-  if (!confirm(`¿Eliminar la devolución ${returnId}?`)) return;
+async function deleteReturn(returnId) {
+  const ok = (window.AppDialog && typeof window.AppDialog.confirm === 'function')
+    ? await window.AppDialog.confirm(`¿Eliminar la devolución ${returnId}?`, 'Eliminar Devolución')
+    : confirm(`¿Eliminar la devolución ${returnId}?`);
+  if (!ok) return;
   const list = getAllReturns().filter(r => r.id !== returnId);
   localStorage.setItem(userKey('recim_returns'), JSON.stringify(list));
   initReturnsView();
@@ -2723,6 +2739,157 @@ function saveCreditNote(cn) {
   }
 }
 
+// =============================================
+// HELPERS FISCALES DGII (NOTAS DE CRÉDITO / DÉBITO)
+// =============================================
+function _isFiscalCreditNcf(ncf) {
+  return /^(B04|E34)\d{8,10}$/i.test(String(ncf || '').trim());
+}
+
+function _isFiscalDebitNcf(ncf) {
+  return /^(B03|E33)\d{8,10}$/i.test(String(ncf || '').trim());
+}
+
+function _isDebitReasonExempt(reason) {
+  const r = String(reason || '').toLowerCase();
+  return r.startsWith('01:') || r.includes('mora') || r.includes('exento');
+}
+
+function _computeDaysBetweenIso(startIso, endIso) {
+  if (!startIso || !endIso) return null;
+  const d1 = new Date(`${String(startIso).slice(0, 10)}T00:00:00`);
+  const d2 = new Date(`${String(endIso).slice(0, 10)}T00:00:00`);
+  if (isNaN(d1.getTime()) || isNaN(d2.getTime())) return null;
+  return Math.floor((d2.getTime() - d1.getTime()) / 86400000);
+}
+
+function _resolveClientNitForNote(clientName, directNit = '', clientId = '') {
+  if (directNit && String(directNit).trim()) return String(directNit).trim();
+  try {
+    const clients = JSON.parse(localStorage.getItem(userKey('recim_clients')) || '[]');
+    if (clientId) {
+      const byId = clients.find(c => String(c.id) === String(clientId));
+      if (byId && byId.nit) return String(byId.nit).trim();
+    }
+    if (clientName) {
+      const norm = String(clientName).trim().toLowerCase();
+      const byName = clients.find(c => c.name && String(c.name).trim().toLowerCase() === norm);
+      if (byName && byName.nit) return String(byName.nit).trim();
+    }
+  } catch (_) {}
+  return '';
+}
+
+function _parseFallbackNoteItems(conceptText, totalSubtotal, allExempt = false) {
+  const raw = String(conceptText || '').trim();
+  const lines = raw
+    .split(/\r?\n|;\s*|(?=(?:Ítem|Item|Cargo)\s+(?:NC|ND)(?:\s+Ops)?\s*#\d+\s*:)/i)
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) return [];
+
+  const parsed = lines.map((line, idx) => {
+    const lotMatch = line.match(/\b(Lote[-_\s]?[A-Za-z0-9]+|LOT[-_\s]?[A-Za-z0-9]+|[A-Z]{2,5}-\d{2,6})\b/i);
+    const weightMatch = line.match(/\(?\s*(\d+(?:[.,]\d+)?)\s*(kg|lb|und|u|sacos?|pacas?)\b\s*\)?/i);
+    const code = lotMatch ? lotMatch[1].replace(/\s+/g, '-') : `Lote-${String(idx + 1).padStart(2, '0')}`;
+    const qty = weightMatch ? (parseFloat(weightMatch[1].replace(',', '.')) || 1) : 1;
+    const unit = weightMatch ? weightMatch[2].toLowerCase() : 'kg';
+    let desc = line
+      .replace(/^(?:Ítem|Item|Cargo)\s+(?:NC|ND)(?:\s+Ops)?\s*#\d+\s*:\s*/i, '')
+      .replace(/\b(?:Lote[-_\s]?[A-Za-z0-9]+|LOT[-_\s]?[A-Za-z0-9]+)\b/i, '')
+      .replace(/\(\s*\d+(?:[.,]\d+)?\s*(?:kg|lb|und|u|sacos?|pacas?)\s*\)/i, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^[\s\-–:,]+|[\s\-–:,]+$/g, '')
+      .trim();
+    if (!desc) desc = line;
+    return { code, description: desc, qty, unit, exempt: !!allExempt };
+  });
+
+  const totalQty = parsed.reduce((acc, it) => acc + (it.qty > 0 ? it.qty : 1), 0) || 1;
+  const subNum = parseFloat(totalSubtotal) || 0;
+  let runningSub = 0;
+
+  return parsed.map((it, idx) => {
+    const isLast = idx === parsed.length - 1;
+    const itemSub = isLast
+      ? Math.max(0, Math.round((subNum - runningSub) * 100) / 100)
+      : Math.round((subNum * (it.qty / totalQty)) * 100) / 100;
+    runningSub += itemSub;
+    const unitPrice = it.qty > 0 ? Math.round((itemSub / it.qty) * 100) / 100 : itemSub;
+    const itemItbis = it.exempt ? 0 : Math.round(itemSub * 0.18 * 100) / 100;
+    return {
+      code: it.code,
+      description: it.description,
+      qty: it.qty,
+      unit: it.unit,
+      unitPrice,
+      exempt: it.exempt,
+      subtotal: itemSub,
+      itbis: itemItbis
+    };
+  });
+}
+
+function _buildNoteItemRowHtml(prefix, item = {}) {
+  const safeCode = String(item.code || '').replace(/"/g, '&quot;');
+  const safeDesc = String(item.description || '').replace(/"/g, '&quot;');
+  const qtyVal = item.qty !== undefined && item.qty !== '' ? item.qty : '';
+  const priceVal = item.unitPrice !== undefined && item.unitPrice !== '' ? item.unitPrice : '';
+  const isExempt = item.exempt === true;
+  const calcFn = prefix === 'cn' ? 'calcCreditNoteTotals()' : 'calcDebitNoteTotals()';
+  const sub = (parseFloat(qtyVal) || 0) * (parseFloat(priceVal) || 0);
+
+  return `
+    <tr class="${prefix}-item-row">
+      <td style="padding: 6px;"><input type="text" class="form-input ${prefix}-item-code" value="${safeCode}" placeholder="Lote-100" oninput="${calcFn}" style="padding: 6px 8px; font-size: 0.82rem; min-width: 82px;" /></td>
+      <td style="padding: 6px;"><input type="text" class="form-input ${prefix}-item-desc" value="${safeDesc}" placeholder="Ej: Ajuste Cartón Corrugado / PET" oninput="${calcFn}" style="padding: 6px 8px; font-size: 0.82rem; min-width: 170px;" /></td>
+      <td style="padding: 6px;"><input type="number" step="0.01" min="0" class="form-input ${prefix}-item-qty" value="${qtyVal}" placeholder="0.00" oninput="${calcFn}" style="padding: 6px 8px; font-size: 0.82rem; text-align: right; min-width: 74px;" /></td>
+      <td style="padding: 6px;"><input type="number" step="0.01" min="0" class="form-input ${prefix}-item-price" value="${priceVal}" placeholder="0.00" oninput="${calcFn}" style="padding: 6px 8px; font-size: 0.82rem; text-align: right; min-width: 82px;" /></td>
+      <td style="padding: 6px; text-align: center;"><input type="checkbox" class="${prefix}-item-exempt" ${isExempt ? 'checked' : ''} onchange="${calcFn}" title="Exento de ITBIS" /></td>
+      <td style="padding: 6px; text-align: right; font-weight: 700; white-space: nowrap;" class="${prefix}-item-sub">${formatMoney(sub)}</td>
+      <td style="padding: 6px; text-align: center;">
+        <button type="button" class="btn-danger" onclick="this.closest('tr').remove(); ${calcFn}" title="Quitar fila" style="padding: 4px 8px; font-size: 0.78rem; margin: 0;">✕</button>
+      </td>
+    </tr>
+  `;
+}
+
+function addCreditNoteItemRow(item = {}) {
+  const tbody = document.getElementById('cn-items-tbody');
+  if (!tbody) return;
+  tbody.insertAdjacentHTML('beforeend', _buildNoteItemRowHtml('cn', item));
+  calcCreditNoteTotals();
+}
+window.addCreditNoteItemRow = addCreditNoteItemRow;
+
+function addDebitNoteItemRow(item = {}) {
+  const tbody = document.getElementById('dn-items-tbody');
+  if (!tbody) return;
+  tbody.insertAdjacentHTML('beforeend', _buildNoteItemRowHtml('dn', item));
+  calcDebitNoteTotals();
+}
+window.addDebitNoteItemRow = addDebitNoteItemRow;
+
+function _collectNoteItemsFromTable(prefix) {
+  const rows = Array.from(document.querySelectorAll(`#${prefix}-items-tbody tr.${prefix}-item-row`));
+  const items = [];
+  rows.forEach((tr, idx) => {
+    const code = tr.querySelector(`.${prefix}-item-code`)?.value.trim() || `Lote-${String(idx + 1).padStart(2, '0')}`;
+    const description = tr.querySelector(`.${prefix}-item-desc`)?.value.trim() || '';
+    const qty = parseFloat(tr.querySelector(`.${prefix}-item-qty`)?.value) || 0;
+    const unitPrice = parseFloat(tr.querySelector(`.${prefix}-item-price`)?.value) || 0;
+    const exempt = !!tr.querySelector(`.${prefix}-item-exempt`)?.checked;
+    const subtotal = Math.round(qty * unitPrice * 100) / 100;
+    const subCell = tr.querySelector(`.${prefix}-item-sub`);
+    if (subCell) subCell.textContent = formatMoney(subtotal);
+    if (description || subtotal > 0) {
+      items.push({ code, description: description || code, qty: qty || 1, unit: 'kg', unitPrice, exempt, subtotal });
+    }
+  });
+  return items;
+}
+
 function initCreditNotesView(prefill = null, targetContainer = null) {
   const container = targetContainer || document.getElementById('credit-notes-content') || document.getElementById('page-nota_credito') || document.getElementById('fac-tab-nota_credito');
   if (!container) return;
@@ -2741,11 +2908,11 @@ function initCreditNotesView(prefill = null, targetContainer = null) {
 
   container.innerHTML = `
     ${clientsDatalistHtml}
-    <div class="card" style="max-width: 960px; margin: 0 auto;">
+    <div class="card" style="max-width: 980px; margin: 0 auto;">
       <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
         <div>
-          <h3 class="card-title">📄 Notas de Crédito (NCF B04)</h3>
-          <p class="card-subtitle">Modificación y reducción de valor de facturas según normativa DGII</p>
+          <h3 class="card-title">📄 Notas de Crédito (B04 / E34 / Interna)</h3>
+          <p class="card-subtitle">Modificación y reducción de valor de facturas con desglose por lotes y reglas fiscales DGII</p>
         </div>
         <button class="btn-secondary" onclick="openParametrizacionesModal('nota_credito')" style="margin: 0; padding: 7px 14px; font-size: 0.85rem;" type="button">
           ⚙️ Parametrizaciones B04
@@ -2764,21 +2931,30 @@ function initCreditNotesView(prefill = null, targetContainer = null) {
       ` : '')}
 
       <div style="background: var(--clr-surface-2); padding: 18px; border-radius: var(--r-md); border: 1px solid var(--clr-border); margin-bottom: 25px;">
-        <h4 style="margin-top: 0; margin-bottom: 12px; color: var(--clr-text);">Emitir Nota de Crédito</h4>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom: 12px;">
+          <h4 style="margin: 0; color: var(--clr-text);">Emitir Nota de Crédito</h4>
+          <span id="cn-fiscal-mode-badge" class="badge" style="font-size: 0.76rem; padding: 4px 10px;"></span>
+        </div>
 
-        <div class="form-row" style="grid-template-columns: 1fr 1fr;">
+        <div class="form-row" style="grid-template-columns: 1.4fr 1fr 0.8fr;">
           <div class="form-group">
-            <label class="form-label">Factura Afectada / Modificada (Exigido por DGII) <span style="color: #ef4444;">*</span></label>
+            <label class="form-label">Factura Afectada / Modificada (DGII 607) <span style="color: #ef4444;">*</span></label>
             <select id="cn-invoice-ref" class="form-select" onchange="autofillCreditNoteFromInvoice(this.value)">
               <option value="">-- Seleccionar Factura Original --</option>
-              ${invoices.map(inv => `<option value="${inv.id}" ${prefill?.invoiceRef === inv.id ? 'selected' : ''}>${inv.id} – ${inv.company} ${inv.ncf ? '(' + inv.ncf + ')' : ''}</option>`).join('')}
+              ${invoices.map(inv => `<option value="${inv.id}" ${prefill?.invoiceRef === inv.id ? 'selected' : ''}>${inv.id} – ${inv.company || inv.client || inv.clientName || inv.name || 'Sin cliente'}${inv.ncf ? ' (' + inv.ncf + ')' : ''}</option>`).join('')}
             </select>
           </div>
           <div class="form-group">
             <label class="form-label">NCF Modificado (Original)</label>
-            <input id="cn-ncf-modified" type="text" class="form-input" placeholder="NCF de la factura original" />
+            <input id="cn-ncf-modified" type="text" class="form-input" placeholder="Ej: B0100000145" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Fecha Factura Original</label>
+            <input id="cn-invoice-date" type="date" class="form-input" onchange="calcCreditNoteTotals()" />
           </div>
         </div>
+
+        <div id="cn-30day-alert" style="display:none; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #fbbf24; padding: 10px 12px; border-radius: var(--r-sm); font-size: 0.82rem; margin-bottom: 14px;"></div>
 
         <!-- Selección de Cliente Rápido -->
         <div class="form-row" style="margin-bottom: 15px;">
@@ -2796,23 +2972,23 @@ function initCreditNotesView(prefill = null, targetContainer = null) {
             <input id="cn-client" type="text" class="form-input" list="cn-clients-datalist" value="${prefill?.client || ''}" placeholder="Nombre del cliente" />
           </div>
           <div class="form-group">
-            <label class="form-label">RNC / Cédula</label>
-            <input id="cn-nit" type="text" class="form-input" placeholder="RNC del cliente" />
+            <label class="form-label">RNC / Cédula <span style="font-size:0.75rem; color:var(--clr-text-muted);">(Obligatorio B01/E31)</span></label>
+            <input id="cn-nit" type="text" class="form-input" placeholder="RNC o Cédula del cliente" />
           </div>
         </div>
 
         <div class="form-row" style="grid-template-columns: 1fr 1fr 1fr;">
           <div class="form-group">
-            <label class="form-label">NCF Nota de Crédito (B04)</label>
-            <input id="cn-ncf" type="text" class="form-input" value="${ncfInfo.ncf || ''}" placeholder="Ej: B0400000001 (Opcional)" />
+            <label class="form-label">NCF Nota de Crédito (B04 / E34)</label>
+            <input id="cn-ncf" type="text" class="form-input" value="${ncfInfo.ncf || ''}" oninput="calcCreditNoteTotals()" placeholder="Ej: B0400000001 (Vacío = Interna)" />
           </div>
           <div class="form-group">
             <label class="form-label">Fecha de Emisión</label>
-            <input id="cn-date" type="date" class="form-input" value="${new Date().toISOString().split('T')[0]}" />
+            <input id="cn-date" type="date" class="form-input" value="${new Date().toISOString().split('T')[0]}" onchange="calcCreditNoteTotals()" />
           </div>
           <div class="form-group">
             <label class="form-label">Motivo Legal DGII</label>
-            <select id="cn-reason" class="form-select">
+            <select id="cn-reason" class="form-select" onchange="calcCreditNoteTotals()">
               <option value="01: Devolución total de bienes">01: Devolución total de bienes</option>
               <option value="02: Devolución parcial de bienes">02: Devolución parcial de bienes</option>
               <option value="03: Descuento o rebaja en precio">03: Descuento o rebaja en precio</option>
@@ -2822,10 +2998,34 @@ function initCreditNotesView(prefill = null, targetContainer = null) {
           </div>
         </div>
 
+        <!-- Tabla Estructurada de Lotes / Ítems -->
+        <div style="margin: 14px 0;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+            <label class="form-label" style="margin:0;">Detalle por Lote / Ítem (Tabla ERP)</label>
+            <button type="button" class="btn-secondary" onclick="addCreditNoteItemRow()" style="margin:0; padding:5px 12px; font-size:0.8rem;">➕ Agregar Lote / Ítem</button>
+          </div>
+          <div class="table-responsive" style="border: 1px solid var(--clr-border); border-radius: var(--r-sm);">
+            <table class="table" style="width:100%; min-width:620px; margin:0;">
+              <thead>
+                <tr>
+                  <th style="width:15%;">Código / Lote</th>
+                  <th style="width:35%;">Concepto / Material</th>
+                  <th style="width:13%; text-align:right;">Cant. (kg)</th>
+                  <th style="width:14%; text-align:right;">Precio/kg</th>
+                  <th style="width:8%; text-align:center;">Exento</th>
+                  <th style="width:15%; text-align:right;">Subtotal</th>
+                  <th style="width:42px;"></th>
+                </tr>
+              </thead>
+              <tbody id="cn-items-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="form-row" style="grid-template-columns: 2fr 1fr 1fr;">
           <div class="form-group">
-            <label class="form-label">Concepto del Crédito <span style="color: #ef4444;">*</span></label>
-            <input id="cn-concept" type="text" class="form-input" value="${prefill?.concept || ''}" placeholder="Motivo o detalle del ajuste" />
+            <label class="form-label">Concepto General / Observaciones</label>
+            <input id="cn-concept" type="text" class="form-input" value="${prefill?.concept || ''}" placeholder="Resumen del ajuste o detalle manual si no usa filas" />
           </div>
           <div class="form-group">
             <label class="form-label">Subtotal a Acreditar <span style="color: #ef4444;">*</span></label>
@@ -2833,12 +3033,12 @@ function initCreditNotesView(prefill = null, targetContainer = null) {
           </div>
           <div class="form-group">
             <label class="form-label">ITBIS (18%)</label>
-            <input id="cn-itbis" type="number" class="form-input" min="0" step="0.01" value="0" placeholder="0.00" />
+            <input id="cn-itbis" type="number" class="form-input" min="0" step="0.01" value="0" oninput="this.dataset.manual='1'; calcCreditNoteTotals()" placeholder="0.00" />
           </div>
         </div>
 
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 15px;">
-          <div id="cn-total-display" style="font-size: 1.15rem; font-weight: 700; color: #ef4444;">Total a Acreditar: ${formatMoney(0)}</div>
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 15px;">
+          <div id="cn-total-display" style="font-size: 1.05rem; font-weight: 700; color: #ef4444; white-space: nowrap;">Total a Acreditar: ${formatMoney(0)}</div>
           <button class="btn-primary" onclick="handleSaveCreditNote()" type="button">📄 Emitir Nota de Crédito</button>
         </div>
       </div>
@@ -2849,11 +3049,11 @@ function initCreditNotesView(prefill = null, targetContainer = null) {
         <table class="table" style="width: 100%; min-width: 680px;">
           <thead>
             <tr>
-              <th style="width: 15%;">NC #</th>
-              <th style="width: 15%;">NCF</th>
-              <th style="width: 25%;">Factura Modificada</th>
+              <th style="width: 14%;">NC #</th>
+              <th style="width: 16%;">NCF / Tipo</th>
+              <th style="width: 24%;">NCF / Factura Modificada</th>
               <th style="width: 20%;">Cliente</th>
-              <th style="width: 15%;">Monto Total</th>
+              <th style="width: 16%; text-align: right; white-space: nowrap;">Monto Total</th>
               <th style="width: 10%; text-align: center;">Acciones</th>
             </tr>
           </thead>
@@ -2868,13 +3068,17 @@ function initCreditNotesView(prefill = null, targetContainer = null) {
                   </div>
                 </td>
               </tr>
-            ` : notes.map(n => `
+            ` : notes.map(n => {
+              const isFisc = _isFiscalCreditNcf(n.ncf);
+              const badgeLabel = isFisc ? n.ncf : 'Interna';
+              const badgeBg = isFisc ? '#dc2626' : '#64748b';
+              return `
               <tr>
                 <td><b>${n.id}</b></td>
-                <td><span class="badge" style="background:#ef4444; color:white;">${n.ncf || 'Interna'}</span></td>
-                <td>${n.invoiceRef || '—'} ${n.ncfModified ? '(' + n.ncfModified + ')' : ''}</td>
-                <td>${n.client}</td>
-                <td style="font-weight: 700; color: #ef4444;">-${formatMoney(n.total)}</td>
+                <td><span class="badge" style="background:${badgeBg}; color:white; white-space:nowrap;">${badgeLabel}</span></td>
+                <td>${n.ncfModified || n.ncfMod || n.invoiceRef || '—'}${n.invoiceDate ? ` <small style="color:var(--clr-text-muted);">(${n.invoiceDate})</small>` : ''}</td>
+                <td>${n.client}${n.nit ? `<div style="font-size:0.75rem; color:var(--clr-text-muted);">RNC: ${n.nit}</div>` : ''}</td>
+                <td style="font-weight: 700; color: #ef4444; text-align: right; white-space: nowrap;">-${formatMoney(n.total)}</td>
                 <td style="text-align: center;">
                   <div style="display: flex; gap: 6px; justify-content: center;">
                     <button class="btn-secondary" onclick="printCreditNotePDF('${n.id}')" title="Descargar PDF" style="padding: 6px 10px; font-size: 0.85rem;">📄</button>
@@ -2882,7 +3086,8 @@ function initCreditNotesView(prefill = null, targetContainer = null) {
                   </div>
                 </td>
               </tr>
-            `).join('')}
+            `;
+            }).join('')}
           </tbody>
         </table>
       </div>
@@ -2891,6 +3096,8 @@ function initCreditNotesView(prefill = null, targetContainer = null) {
 
   if (prefill?.invoiceRef) {
     autofillCreditNoteFromInvoice(prefill.invoiceRef);
+  } else {
+    calcCreditNoteTotals();
   }
 }
 
@@ -2917,71 +3124,219 @@ function autofillCreditNoteFromInvoice(invoiceId) {
   const invoices = getAllInvoices();
   const inv = invoices.find(i => i.id === invoiceId);
   if (inv) {
-    document.getElementById('cn-client').value = inv.company || '';
-    document.getElementById('cn-nit').value = inv.nit || '';
-    document.getElementById('cn-ncf-modified').value = inv.ncf || inv.id;
-    document.getElementById('cn-subtotal').value = inv.subtotal || inv.total || '';
+    const clientLabel = inv.company || inv.client || inv.clientName || inv.name || '';
+    const resolvedNit = _resolveClientNitForNote(clientLabel, inv.nit || inv.rnc || '', inv.clientId || '');
+    const clientEl = document.getElementById('cn-client');
+    const nitEl = document.getElementById('cn-nit');
+    const ncfModEl = document.getElementById('cn-ncf-modified');
+    const invDateEl = document.getElementById('cn-invoice-date');
+    const subEl = document.getElementById('cn-subtotal');
+
+    if (clientEl) clientEl.value = clientLabel;
+    if (nitEl) nitEl.value = resolvedNit;
+    if (ncfModEl) ncfModEl.value = inv.ncf || inv.id;
+    if (invDateEl) invDateEl.value = (inv.date || inv.createdAt || '').slice(0, 10);
+
+    const tbody = document.getElementById('cn-items-tbody');
+    if (tbody && Array.isArray(inv.items) && inv.items.length > 0) {
+      tbody.innerHTML = '';
+      inv.items.forEach((it, idx) => {
+        const qty = parseFloat(it.qty || it.peso || 1) || 1;
+        const unitPrice = parseFloat(it.priceSell ?? it.priceBuy ?? it.unitPrice ?? 0) || (qty > 0 ? ((parseFloat(it.totalVenta || it.totalCompra || 0)) / qty) : 0);
+        tbody.insertAdjacentHTML('beforeend', _buildNoteItemRowHtml('cn', {
+          code: it.code || it.matCode || `Lote-${String(idx + 1).padStart(2, '0')}`,
+          description: it.name || it.description || 'Material reciclable',
+          qty,
+          unitPrice: Math.round(unitPrice * 100) / 100,
+          exempt: false
+        }));
+      });
+    } else {
+      const baseSub = inv.subtotal ?? inv.total ?? inv.totalVenta ?? inv.totalCompra ?? 0;
+      if (subEl) subEl.value = baseSub > 0 ? baseSub : '';
+    }
+
     const sel = document.getElementById('cn-client-select');
-    if (sel && inv.company) {
-      const opt = Array.from(sel.options).find(o => o.text.startsWith(inv.company));
+    if (sel && clientLabel) {
+      const opt = Array.from(sel.options).find(o => o.text.startsWith(clientLabel));
       if (opt) sel.value = opt.value;
     }
+    const itbisInput = document.getElementById('cn-itbis');
+    if (itbisInput) delete itbisInput.dataset.manual;
     calcCreditNoteTotals();
   }
 }
 
 function calcCreditNoteTotals() {
-  const sub = parseFloat(document.getElementById('cn-subtotal')?.value) || 0;
-  const itbisInput = document.getElementById('cn-itbis');
-  const itbis = Math.round(sub * 0.18 * 100) / 100;
-  if (itbisInput && !itbisInput.dataset.manual) {
-    itbisInput.value = itbis;
+  const ncf = document.getElementById('cn-ncf')?.value.trim() || '';
+  const isFiscal = _isFiscalCreditNcf(ncf);
+  const badge = document.getElementById('cn-fiscal-mode-badge');
+  if (badge) {
+    if (isFiscal) {
+      badge.textContent = `🏛️ Fiscal DGII (${ncf.slice(0, 3).toUpperCase()})`;
+      badge.style.background = 'rgba(220, 38, 38, 0.16)';
+      badge.style.color = '#f87171';
+    } else {
+      badge.textContent = '📝 Nota de Crédito Interna (Sin NCF)';
+      badge.style.background = 'rgba(100, 116, 139, 0.2)';
+      badge.style.color = '#cbd5e1';
+    }
   }
-  const currentItbis = parseFloat(itbisInput?.value) || 0;
-  const total = sub + currentItbis;
+
+  const cnDate = document.getElementById('cn-date')?.value || '';
+  const invDate = document.getElementById('cn-invoice-date')?.value || '';
+  const daysDiff = _computeDaysBetweenIso(invDate, cnDate);
+  const over30Days = daysDiff !== null && daysDiff > 30;
+  const alertEl = document.getElementById('cn-30day-alert');
+  if (alertEl) {
+    if (over30Days) {
+      alertEl.style.display = 'block';
+      alertEl.innerHTML = `⚠️ <b>Regla DGII (&gt;30 días — ${daysDiff} días desde factura original):</b> Pasados 30 días de emisión, la Nota de Crédito devuelve únicamente la base imponible sin devolución de ITBIS (0%).`;
+    } else {
+      alertEl.style.display = 'none';
+    }
+  }
+
+  const tableItems = _collectNoteItemsFromTable('cn');
+  const subInput = document.getElementById('cn-subtotal');
+  const itbisInput = document.getElementById('cn-itbis');
+
+  let subtotalGravado = 0;
+  let subtotalExento = 0;
+
+  if (tableItems.length > 0) {
+    tableItems.forEach(it => {
+      if (it.exempt || over30Days) subtotalExento += it.subtotal;
+      else subtotalGravado += it.subtotal;
+    });
+    const combinedSub = Math.round((subtotalGravado + subtotalExento) * 100) / 100;
+    if (subInput) subInput.value = combinedSub;
+  } else {
+    const manualSub = parseFloat(subInput?.value) || 0;
+    if (over30Days) subtotalExento = manualSub;
+    else subtotalGravado = manualSub;
+  }
+
+  subtotalGravado = Math.round(subtotalGravado * 100) / 100;
+  subtotalExento = Math.round(subtotalExento * 100) / 100;
+  const sub = Math.round((subtotalGravado + subtotalExento) * 100) / 100;
+
+  let computedItbis = over30Days ? 0 : Math.round(subtotalGravado * 0.18 * 100) / 100;
+  if (itbisInput) {
+    if (over30Days) {
+      itbisInput.value = 0;
+      delete itbisInput.dataset.manual;
+    } else if (!itbisInput.dataset.manual) {
+      itbisInput.value = computedItbis;
+    }
+  }
+
+  const currentItbis = over30Days ? 0 : (parseFloat(itbisInput?.value) || 0);
+  const total = Math.round((sub + currentItbis) * 100) / 100;
   const display = document.getElementById('cn-total-display');
-  if (display) display.textContent = `Total a Acreditar: -${formatMoney(total)}`;
+  if (display) {
+    display.innerHTML = `Total a Acreditar: -${formatMoney(total)} <span style="font-size:0.78rem; font-weight:500; color:var(--clr-text-muted);">(Gravado: ${formatMoney(subtotalGravado)} · Exento: ${formatMoney(subtotalExento)} · ITBIS: ${formatMoney(currentItbis)})</span>`;
+  }
 }
 
 function handleSaveCreditNote() {
-  const invoiceRef = document.getElementById('cn-invoice-ref')?.value;
-  const ncfModified = document.getElementById('cn-ncf-modified')?.value.trim();
-  const client = document.getElementById('cn-client')?.value.trim();
-  const nit = document.getElementById('cn-nit')?.value.trim();
-  const ncf = document.getElementById('cn-ncf')?.value.trim();
-  const date = document.getElementById('cn-date')?.value;
-  const reason = document.getElementById('cn-reason')?.value;
-  const concept = document.getElementById('cn-concept')?.value.trim();
-  const subtotal = parseFloat(document.getElementById('cn-subtotal')?.value) || 0;
-  const itbis = parseFloat(document.getElementById('cn-itbis')?.value) || 0;
-  const total = subtotal + itbis;
+  const invoiceRef = document.getElementById('cn-invoice-ref')?.value || '';
+  const ncfModified = document.getElementById('cn-ncf-modified')?.value.trim().toUpperCase() || '';
+  const invoiceDate = document.getElementById('cn-invoice-date')?.value || '';
+  const client = document.getElementById('cn-client')?.value.trim() || '';
+  const rawNit = document.getElementById('cn-nit')?.value.trim() || '';
+  const nit = _resolveClientNitForNote(client, rawNit);
+  const ncf = document.getElementById('cn-ncf')?.value.trim().toUpperCase() || '';
+  const date = document.getElementById('cn-date')?.value || new Date().toISOString().split('T')[0];
+  const reason = document.getElementById('cn-reason')?.value || '01: Devolución total de bienes';
+  const conceptRaw = document.getElementById('cn-concept')?.value.trim() || '';
 
-  if (!client || !concept || total <= 0) {
-    showToast('❌ Completa el cliente, concepto y monto a acreditar', 'error');
+  const isFiscal = _isFiscalCreditNcf(ncf);
+  const daysSinceInvoice = _computeDaysBetweenIso(invoiceDate, date);
+  const over30Days = daysSinceInvoice !== null && daysSinceInvoice > 30;
+
+  let items = _collectNoteItemsFromTable('cn');
+  const subtotalInput = parseFloat(document.getElementById('cn-subtotal')?.value) || 0;
+
+  if (items.length === 0 && conceptRaw && subtotalInput > 0) {
+    items = _parseFallbackNoteItems(conceptRaw, subtotalInput, over30Days);
+  }
+
+  let subtotalGravado = 0;
+  let subtotalExento = 0;
+  items = items.map(it => {
+    const isItemExempt = !!it.exempt || over30Days;
+    const itemSub = Math.round((parseFloat(it.subtotal) || 0) * 100) / 100;
+    const itemItbis = isItemExempt ? 0 : Math.round(itemSub * 0.18 * 100) / 100;
+    if (isItemExempt) subtotalExento += itemSub;
+    else subtotalGravado += itemSub;
+    return { ...it, exempt: isItemExempt, subtotal: itemSub, itbis: itemItbis };
+  });
+
+  if (items.length === 0) {
+    if (over30Days) subtotalExento = subtotalInput;
+    else subtotalGravado = subtotalInput;
+  }
+
+  subtotalGravado = Math.round(subtotalGravado * 100) / 100;
+  subtotalExento = Math.round(subtotalExento * 100) / 100;
+  const subtotal = Math.round((subtotalGravado + subtotalExento) * 100) / 100;
+  const manualItbis = parseFloat(document.getElementById('cn-itbis')?.value) || 0;
+  const itbis = over30Days ? 0 : Math.round((items.length > 0 && !document.getElementById('cn-itbis')?.dataset.manual
+    ? items.reduce((s, it) => s + (it.itbis || 0), 0)
+    : manualItbis) * 100) / 100;
+  const total = Math.round((subtotal + itbis) * 100) / 100;
+
+  const concept = conceptRaw || (items.length > 0 ? `${items.length} lote(s) acreditados (${items[0].description})` : '');
+
+  if (!client || (!concept && items.length === 0) || total <= 0) {
+    showToast('❌ Completa el cliente, al menos un lote o concepto y el monto a acreditar', 'error');
+    return;
+  }
+
+  if (isFiscal && /^(B01|E31)/i.test(ncfModified) && !nit) {
+    showToast('⚠️ DGII: Para modificar una factura de Crédito Fiscal (B01/E31), debes indicar el RNC/Cédula del cliente', 'warning');
     return;
   }
 
   const cn = {
     id: `NC-${Date.now().toString().slice(-6)}`,
-    ncfType: 'B04',
-    ncf,
-    invoiceRef, ncfModified,
-    client, nit, date, reason, concept,
-    subtotal, itbis, total,
+    isFiscal,
+    ncfType: isFiscal ? ncf.slice(0, 3).toUpperCase() : 'INTERNA',
+    ncf: isFiscal ? ncf : '',
+    invoiceRef,
+    invoiceDate,
+    daysSinceInvoice,
+    over30Days,
+    ncfModified,
+    ncfMod: ncfModified,
+    client,
+    nit,
+    date,
+    reason,
+    concept,
+    items,
+    subtotalGravado,
+    subtotalExento,
+    subtotal,
+    itbis,
+    total,
     createdAt: new Date().toISOString()
   };
 
   saveCreditNote(cn);
 
   // Consumir NCF de la secuencia autorizada
-  if (ncf && ncf.startsWith('B04')) {
+  if (isFiscal && ncf.startsWith('B04')) {
     consumeNcfSequence('B04');
+  } else if (isFiscal && ncf.startsWith('E34')) {
+    consumeNcfSequence('E34');
   }
 
   // Registrar egreso / ajuste en finanzas
   if (typeof addFinanceEntry === 'function') {
     addFinanceEntry('egreso', {
-      concept: `Nota de Crédito ${cn.id} a ${cn.invoiceRef || 'Factura'} (${cn.client})`,
+      concept: `Nota de Crédito ${cn.id} a ${cn.ncfModified || cn.invoiceRef || 'Factura'} (${cn.client})`,
       amount: total, date, category: 'Devoluciones / Descuentos', ref: cn.id
     });
   }
@@ -3001,16 +3356,20 @@ function printCreditNotePDF(cnId) {
   }
 }
 
-function deleteCreditNote(cnId) {
-  if (!confirm(`¿Eliminar la Nota de Crédito ${cnId}?`)) return;
+async function deleteCreditNote(cnId) {
+  const ok = (window.AppDialog && typeof window.AppDialog.confirm === 'function')
+    ? await window.AppDialog.confirm(`¿Eliminar la Nota de Crédito ${cnId}?`, 'Eliminar Nota de Crédito')
+    : confirm(`¿Eliminar la Nota de Crédito ${cnId}?`);
+  if (!ok) return;
   const list = getAllCreditNotes().filter(n => n.id !== cnId);
   localStorage.setItem(userKey('recim_credit_notes'), JSON.stringify(list));
   initCreditNotesView();
   showToast('Nota de Crédito eliminada', 'info');
+  if (typeof window.forceSync === 'function') { try { window.forceSync(); } catch (_) {} }
 }
 
 // =============================================
-// 9. BLOQUE DE NOTAS DE DÉBITO (NCF B03 - DGII)
+// 9. BLOQUE DE NOTAS DE DÉBITO (NCF B03 / E33 / INTERNA - DGII)
 // =============================================
 
 function getAllDebitNotes() {
@@ -3034,6 +3393,7 @@ function initDebitNotesView(targetContainer = null) {
   const invoices = getAllInvoices();
   const ncfInfo = getNextNcfInfo('B03');
   const clients = JSON.parse(localStorage.getItem(userKey('recim_clients')) || '[]');
+  const defaultExpiry = (ncfInfo.seq && ncfInfo.seq.dueDate) ? ncfInfo.seq.dueDate : `${new Date().getFullYear()}-12-31`;
 
   let clientOptions = `<option value="">-- Seleccionar cliente o ingresar manualmente --</option>`;
   clients.forEach(c => {
@@ -3044,11 +3404,11 @@ function initDebitNotesView(targetContainer = null) {
 
   container.innerHTML = `
     ${clientsDatalistHtml}
-    <div class="card" style="max-width: 960px; margin: 0 auto;">
+    <div class="card" style="max-width: 980px; margin: 0 auto;">
       <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
         <div>
-          <h3 class="card-title">📑 Notas de Débito (NCF B03)</h3>
-          <p class="card-subtitle">Recargos, intereses o aumentos de valor sobre facturas según normativa DGII</p>
+          <h3 class="card-title">📑 Notas de Débito (B03 / E33 / Interna)</h3>
+          <p class="card-subtitle">Recargos, fletes, intereses o aumentos de valor con desglose por lotes y coherencia ITBIS DGII</p>
         </div>
         <button class="btn-secondary" onclick="openParametrizacionesModal('nota_debito')" style="margin: 0; padding: 7px 14px; font-size: 0.85rem;" type="button">
           ⚙️ Parametrizaciones B03
@@ -3067,19 +3427,26 @@ function initDebitNotesView(targetContainer = null) {
       ` : '')}
 
       <div style="background: var(--clr-surface-2); padding: 18px; border-radius: var(--r-md); border: 1px solid var(--clr-border); margin-bottom: 25px;">
-        <h4 style="margin-top: 0; margin-bottom: 12px; color: var(--clr-text);">Emitir Nota de Débito</h4>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom: 12px;">
+          <h4 style="margin: 0; color: var(--clr-text);">Emitir Nota de Débito</h4>
+          <span id="dn-fiscal-mode-badge" class="badge" style="font-size: 0.76rem; padding: 4px 10px;"></span>
+        </div>
 
-        <div class="form-row" style="grid-template-columns: 1fr 1fr;">
+        <div class="form-row" style="grid-template-columns: 1.4fr 1fr 0.8fr;">
           <div class="form-group">
-            <label class="form-label">Factura Afectada / Modificada (Exigido por DGII) <span style="color: #ef4444;">*</span></label>
+            <label class="form-label">Factura Afectada / Modificada (DGII 607) <span style="color: #ef4444;">*</span></label>
             <select id="dn-invoice-ref" class="form-select" onchange="autofillDebitNoteFromInvoice(this.value)">
               <option value="">-- Seleccionar Factura Original --</option>
-              ${invoices.map(inv => `<option value="${inv.id}">${inv.id} – ${inv.company} ${inv.ncf ? '(' + inv.ncf + ')' : ''}</option>`).join('')}
+              ${invoices.map(inv => `<option value="${inv.id}">${inv.id} – ${inv.company || inv.client || inv.clientName || inv.name || 'Sin cliente'}${inv.ncf ? ' (' + inv.ncf + ')' : ''}</option>`).join('')}
             </select>
           </div>
           <div class="form-group">
             <label class="form-label">NCF Modificado (Original)</label>
-            <input id="dn-ncf-modified" type="text" class="form-input" placeholder="NCF de la factura original" />
+            <input id="dn-ncf-modified" type="text" class="form-input" placeholder="Ej: B0100000145" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Fecha Factura Original</label>
+            <input id="dn-invoice-date" type="date" class="form-input" />
           </div>
         </div>
 
@@ -3099,35 +3466,66 @@ function initDebitNotesView(targetContainer = null) {
             <input id="dn-client" type="text" class="form-input" list="dn-clients-datalist" placeholder="Nombre del cliente" />
           </div>
           <div class="form-group">
-            <label class="form-label">RNC / Cédula</label>
-            <input id="dn-nit" type="text" class="form-input" placeholder="RNC del cliente" />
+            <label class="form-label">RNC / Cédula <span style="font-size:0.75rem; color:var(--clr-text-muted);">(Obligatorio B01/E31)</span></label>
+            <input id="dn-nit" type="text" class="form-input" placeholder="RNC o Cédula del cliente" />
           </div>
         </div>
 
-        <div class="form-row" style="grid-template-columns: 1fr 1fr 1fr;">
+        <div class="form-row" style="grid-template-columns: 1fr 0.85fr 0.85fr 1.2fr;">
           <div class="form-group">
-            <label class="form-label">NCF Nota de Débito (B03)</label>
-            <input id="dn-ncf" type="text" class="form-input" value="${ncfInfo.ncf || ''}" placeholder="Ej: B0300000001 (Opcional)" />
+            <label class="form-label">NCF Nota de Débito (B03 / E33)</label>
+            <input id="dn-ncf" type="text" class="form-input" value="${ncfInfo.ncf || ''}" oninput="calcDebitNoteTotals()" placeholder="Ej: B0300000001 (Vacío = Interna)" />
           </div>
           <div class="form-group">
             <label class="form-label">Fecha de Emisión</label>
             <input id="dn-date" type="date" class="form-input" value="${new Date().toISOString().split('T')[0]}" />
           </div>
           <div class="form-group">
-            <label class="form-label">Motivo Legal</label>
-            <select id="dn-reason" class="form-select">
-              <option value="01: Intereses por mora">01: Intereses por mora</option>
-              <option value="02: Aumento en precio de bienes">02: Aumento en precio de bienes</option>
-              <option value="03: Fletes o transporte no incluidos">03: Fletes o transporte no incluidos</option>
-              <option value="04: Otros cargos y ajustes">04: Otros cargos y ajustes</option>
+            <label class="form-label">Válida hasta (B03)</label>
+            <input id="dn-ncf-expiry" type="date" class="form-input" value="${defaultExpiry}" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Motivo Legal DGII</label>
+            <select id="dn-reason" class="form-select" onchange="calcDebitNoteTotals()">
+              <option value="02: Gastos por flete / transporte">02: Gastos por flete / transporte</option>
+              <option value="03: Aumento en precio o recargo por pesaje">03: Aumento en precio o recargo por pesaje</option>
+              <option value="01: Intereses por mora (Exento de ITBIS)">01: Intereses por mora (Exento de ITBIS)</option>
+              <option value="04: Otros cargos gravados (18% ITBIS)">04: Otros cargos gravados (18% ITBIS)</option>
+              <option value="05: Otros cargos exentos de ITBIS">05: Otros cargos exentos de ITBIS</option>
             </select>
+          </div>
+        </div>
+
+        <div id="dn-exempt-alert" style="display:none; background: rgba(59, 130, 246, 0.14); border: 1px solid rgba(59, 130, 246, 0.4); color: #93c5fd; padding: 10px 12px; border-radius: var(--r-sm); font-size: 0.82rem; margin-bottom: 14px;"></div>
+
+        <!-- Tabla Estructurada de Lotes / Cargos -->
+        <div style="margin: 14px 0;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+            <label class="form-label" style="margin:0;">Detalle por Lote / Cargo Adicional (Tabla ERP)</label>
+            <button type="button" class="btn-secondary" onclick="addDebitNoteItemRow()" style="margin:0; padding:5px 12px; font-size:0.8rem;">➕ Agregar Lote / Cargo</button>
+          </div>
+          <div class="table-responsive" style="border: 1px solid var(--clr-border); border-radius: var(--r-sm);">
+            <table class="table" style="width:100%; min-width:620px; margin:0;">
+              <thead>
+                <tr>
+                  <th style="width:15%;">Código / Lote</th>
+                  <th style="width:35%;">Concepto / Cargo</th>
+                  <th style="width:13%; text-align:right;">Cant. (kg)</th>
+                  <th style="width:14%; text-align:right;">Precio/kg</th>
+                  <th style="width:8%; text-align:center;">Exento</th>
+                  <th style="width:15%; text-align:right;">Subtotal</th>
+                  <th style="width:42px;"></th>
+                </tr>
+              </thead>
+              <tbody id="dn-items-tbody"></tbody>
+            </table>
           </div>
         </div>
 
         <div class="form-row" style="grid-template-columns: 2fr 1fr 1fr;">
           <div class="form-group">
-            <label class="form-label">Concepto del Cargo Adicional <span style="color: #ef4444;">*</span></label>
-            <input id="dn-concept" type="text" class="form-input" placeholder="Ej: Interés mensual por retraso en pago" />
+            <label class="form-label">Concepto General / Observaciones</label>
+            <input id="dn-concept" type="text" class="form-input" placeholder="Resumen del cargo o detalle manual si no usa filas" />
           </div>
           <div class="form-group">
             <label class="form-label">Subtotal <span style="color: #ef4444;">*</span></label>
@@ -3135,12 +3533,12 @@ function initDebitNotesView(targetContainer = null) {
           </div>
           <div class="form-group">
             <label class="form-label">ITBIS (18%)</label>
-            <input id="dn-itbis" type="number" class="form-input" min="0" step="0.01" value="0" placeholder="0.00" />
+            <input id="dn-itbis" type="number" class="form-input" min="0" step="0.01" value="0" oninput="this.dataset.manual='1'; calcDebitNoteTotals()" placeholder="0.00" />
           </div>
         </div>
 
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 15px;">
-          <div id="dn-total-display" style="font-size: 1.15rem; font-weight: 700; color: var(--clr-primary-light);">Total Débito Adicional: ${formatMoney(0)}</div>
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 15px;">
+          <div id="dn-total-display" style="font-size: 1.05rem; font-weight: 700; color: var(--clr-primary-light); white-space: nowrap;">Total Débito Adicional: ${formatMoney(0)}</div>
           <button class="btn-primary" onclick="handleSaveDebitNote()" type="button">📑 Emitir Nota de Débito</button>
         </div>
       </div>
@@ -3151,11 +3549,11 @@ function initDebitNotesView(targetContainer = null) {
         <table class="table" style="width: 100%; min-width: 680px;">
           <thead>
             <tr>
-              <th style="width: 15%;">ND #</th>
-              <th style="width: 15%;">NCF</th>
-              <th style="width: 25%;">Factura Modificada</th>
+              <th style="width: 14%;">ND #</th>
+              <th style="width: 16%;">NCF / Tipo</th>
+              <th style="width: 24%;">NCF / Factura Modificada</th>
               <th style="width: 20%;">Cliente</th>
-              <th style="width: 15%;">Monto Total</th>
+              <th style="width: 16%; text-align: right; white-space: nowrap;">Monto Total</th>
               <th style="width: 10%; text-align: center;">Acciones</th>
             </tr>
           </thead>
@@ -3170,13 +3568,17 @@ function initDebitNotesView(targetContainer = null) {
                   </div>
                 </td>
               </tr>
-            ` : notes.map(n => `
+            ` : notes.map(n => {
+              const isFisc = _isFiscalDebitNcf(n.ncf);
+              const badgeLabel = isFisc ? n.ncf : 'Interna';
+              const badgeBg = isFisc ? 'var(--clr-primary)' : '#64748b';
+              return `
               <tr>
                 <td><b>${n.id}</b></td>
-                <td><span class="badge" style="background:var(--clr-primary); color:white;">${n.ncf || 'Interna'}</span></td>
-                <td>${n.invoiceRef || '—'} ${n.ncfModified ? '(' + n.ncfModified + ')' : ''}</td>
-                <td>${n.client}</td>
-                <td style="font-weight: 700; color: var(--clr-primary);">+${formatMoney(n.total)}</td>
+                <td><span class="badge" style="background:${badgeBg}; color:white; white-space:nowrap;">${badgeLabel}</span></td>
+                <td>${n.ncfModified || n.ncfMod || n.invoiceRef || '—'}${n.invoiceDate ? ` <small style="color:var(--clr-text-muted);">(${n.invoiceDate})</small>` : ''}</td>
+                <td>${n.client}${n.nit ? `<div style="font-size:0.75rem; color:var(--clr-text-muted);">RNC: ${n.nit}</div>` : ''}</td>
+                <td style="font-weight: 700; color: var(--clr-primary); text-align: right; white-space: nowrap;">+${formatMoney(n.total)}</td>
                 <td style="text-align: center;">
                   <div style="display: flex; gap: 6px; justify-content: center;">
                     <button class="btn-secondary" onclick="printDebitNotePDF('${n.id}')" title="Descargar PDF" style="padding: 6px 10px; font-size: 0.85rem;">📄</button>
@@ -3184,12 +3586,15 @@ function initDebitNotesView(targetContainer = null) {
                   </div>
                 </td>
               </tr>
-            `).join('')}
+            `;
+            }).join('')}
           </tbody>
         </table>
       </div>
     </div>
   `;
+
+  calcDebitNoteTotals();
 }
 
 function autofillDebitNoteClient(clientId) {
@@ -3215,67 +3620,193 @@ function autofillDebitNoteFromInvoice(invoiceId) {
   const invoices = getAllInvoices();
   const inv = invoices.find(i => i.id === invoiceId);
   if (inv) {
-    document.getElementById('dn-client').value = inv.company || '';
-    document.getElementById('dn-nit').value = inv.nit || '';
-    document.getElementById('dn-ncf-modified').value = inv.ncf || inv.id;
+    const clientLabel = inv.company || inv.client || inv.clientName || inv.name || '';
+    const resolvedNit = _resolveClientNitForNote(clientLabel, inv.nit || inv.rnc || '', inv.clientId || '');
+    const clientEl = document.getElementById('dn-client');
+    const nitEl = document.getElementById('dn-nit');
+    const ncfModEl = document.getElementById('dn-ncf-modified');
+    const invDateEl = document.getElementById('dn-invoice-date');
+
+    if (clientEl) clientEl.value = clientLabel;
+    if (nitEl) nitEl.value = resolvedNit;
+    if (ncfModEl) ncfModEl.value = inv.ncf || inv.id;
+    if (invDateEl) invDateEl.value = (inv.date || inv.createdAt || '').slice(0, 10);
+
     const sel = document.getElementById('dn-client-select');
-    if (sel && inv.company) {
-      const opt = Array.from(sel.options).find(o => o.text.startsWith(inv.company));
+    if (sel && clientLabel) {
+      const opt = Array.from(sel.options).find(o => o.text.startsWith(clientLabel));
       if (opt) sel.value = opt.value;
     }
+    calcDebitNoteTotals();
   }
 }
 
 function calcDebitNoteTotals() {
-  const sub = parseFloat(document.getElementById('dn-subtotal')?.value) || 0;
-  const itbisInput = document.getElementById('dn-itbis');
-  const itbis = Math.round(sub * 0.18 * 100) / 100;
-  if (itbisInput && !itbisInput.dataset.manual) {
-    itbisInput.value = itbis;
+  const ncf = document.getElementById('dn-ncf')?.value.trim() || '';
+  const isFiscal = _isFiscalDebitNcf(ncf);
+  const badge = document.getElementById('dn-fiscal-mode-badge');
+  if (badge) {
+    if (isFiscal) {
+      badge.textContent = `🏛️ Fiscal DGII (${ncf.slice(0, 3).toUpperCase()})`;
+      badge.style.background = 'rgba(22, 163, 74, 0.16)';
+      badge.style.color = '#4ade80';
+    } else {
+      badge.textContent = '📝 Nota de Débito Interna (Sin NCF)';
+      badge.style.background = 'rgba(100, 116, 139, 0.2)';
+      badge.style.color = '#cbd5e1';
+    }
   }
-  const currentItbis = parseFloat(itbisInput?.value) || 0;
-  const total = sub + currentItbis;
+
+  const reason = document.getElementById('dn-reason')?.value || '';
+  const isExemptReason = _isDebitReasonExempt(reason);
+  const alertEl = document.getElementById('dn-exempt-alert');
+  if (alertEl) {
+    if (isExemptReason) {
+      alertEl.style.display = 'block';
+      alertEl.innerHTML = `ℹ️ <b>Coherencia Fiscal DGII:</b> El motivo seleccionado (<i>${reason}</i>) está exento de ITBIS (0%). Para cargos gravados con 18% ITBIS (flete, recargo de pesaje o ajuste de precio), selecciona el motivo correspondiente.`;
+    } else {
+      alertEl.style.display = 'none';
+    }
+  }
+
+  const tableItems = _collectNoteItemsFromTable('dn');
+  const subInput = document.getElementById('dn-subtotal');
+  const itbisInput = document.getElementById('dn-itbis');
+
+  let subtotalGravado = 0;
+  let subtotalExento = 0;
+
+  if (tableItems.length > 0) {
+    tableItems.forEach(it => {
+      if (it.exempt || isExemptReason) subtotalExento += it.subtotal;
+      else subtotalGravado += it.subtotal;
+    });
+    const combinedSub = Math.round((subtotalGravado + subtotalExento) * 100) / 100;
+    if (subInput) subInput.value = combinedSub;
+  } else {
+    const manualSub = parseFloat(subInput?.value) || 0;
+    if (isExemptReason) subtotalExento = manualSub;
+    else subtotalGravado = manualSub;
+  }
+
+  subtotalGravado = Math.round(subtotalGravado * 100) / 100;
+  subtotalExento = Math.round(subtotalExento * 100) / 100;
+  const sub = Math.round((subtotalGravado + subtotalExento) * 100) / 100;
+
+  const computedItbis = isExemptReason ? 0 : Math.round(subtotalGravado * 0.18 * 100) / 100;
+  if (itbisInput) {
+    if (isExemptReason) {
+      itbisInput.value = 0;
+      delete itbisInput.dataset.manual;
+    } else if (!itbisInput.dataset.manual) {
+      itbisInput.value = computedItbis;
+    }
+  }
+
+  const currentItbis = isExemptReason ? 0 : (parseFloat(itbisInput?.value) || 0);
+  const total = Math.round((sub + currentItbis) * 100) / 100;
   const display = document.getElementById('dn-total-display');
-  if (display) display.textContent = `Total Débito Adicional: +${formatMoney(total)}`;
+  if (display) {
+    display.innerHTML = `Total Débito Adicional: +${formatMoney(total)} <span style="font-size:0.78rem; font-weight:500; color:var(--clr-text-muted);">(Gravado: ${formatMoney(subtotalGravado)} · Exento: ${formatMoney(subtotalExento)} · ITBIS: ${formatMoney(currentItbis)})</span>`;
+  }
 }
 
 function handleSaveDebitNote() {
-  const invoiceRef = document.getElementById('dn-invoice-ref')?.value;
-  const ncfModified = document.getElementById('dn-ncf-modified')?.value.trim();
-  const client = document.getElementById('dn-client')?.value.trim();
-  const nit = document.getElementById('dn-nit')?.value.trim();
-  const ncf = document.getElementById('dn-ncf')?.value.trim();
-  const date = document.getElementById('dn-date')?.value;
-  const reason = document.getElementById('dn-reason')?.value;
-  const concept = document.getElementById('dn-concept')?.value.trim();
-  const subtotal = parseFloat(document.getElementById('dn-subtotal')?.value) || 0;
-  const itbis = parseFloat(document.getElementById('dn-itbis')?.value) || 0;
-  const total = subtotal + itbis;
+  const invoiceRef = document.getElementById('dn-invoice-ref')?.value || '';
+  const ncfModified = document.getElementById('dn-ncf-modified')?.value.trim().toUpperCase() || '';
+  const invoiceDate = document.getElementById('dn-invoice-date')?.value || '';
+  const client = document.getElementById('dn-client')?.value.trim() || '';
+  const rawNit = document.getElementById('dn-nit')?.value.trim() || '';
+  const nit = _resolveClientNitForNote(client, rawNit);
+  const ncf = document.getElementById('dn-ncf')?.value.trim().toUpperCase() || '';
+  const ncfExpiry = document.getElementById('dn-ncf-expiry')?.value || '';
+  const date = document.getElementById('dn-date')?.value || new Date().toISOString().split('T')[0];
+  const reason = document.getElementById('dn-reason')?.value || '02: Gastos por flete / transporte';
+  const conceptRaw = document.getElementById('dn-concept')?.value.trim() || '';
 
-  if (!client || !concept || total <= 0) {
-    showToast('❌ Completa el cliente, concepto y monto a debitar', 'error');
+  const isFiscal = _isFiscalDebitNcf(ncf);
+  const isExemptReason = _isDebitReasonExempt(reason);
+
+  let items = _collectNoteItemsFromTable('dn');
+  const subtotalInput = parseFloat(document.getElementById('dn-subtotal')?.value) || 0;
+
+  if (items.length === 0 && conceptRaw && subtotalInput > 0) {
+    items = _parseFallbackNoteItems(conceptRaw, subtotalInput, isExemptReason);
+  }
+
+  let subtotalGravado = 0;
+  let subtotalExento = 0;
+  items = items.map(it => {
+    const isItemExempt = !!it.exempt || isExemptReason;
+    const itemSub = Math.round((parseFloat(it.subtotal) || 0) * 100) / 100;
+    const itemItbis = isItemExempt ? 0 : Math.round(itemSub * 0.18 * 100) / 100;
+    if (isItemExempt) subtotalExento += itemSub;
+    else subtotalGravado += itemSub;
+    return { ...it, exempt: isItemExempt, subtotal: itemSub, itbis: itemItbis };
+  });
+
+  if (items.length === 0) {
+    if (isExemptReason) subtotalExento = subtotalInput;
+    else subtotalGravado = subtotalInput;
+  }
+
+  subtotalGravado = Math.round(subtotalGravado * 100) / 100;
+  subtotalExento = Math.round(subtotalExento * 100) / 100;
+  const subtotal = Math.round((subtotalGravado + subtotalExento) * 100) / 100;
+  const manualItbis = parseFloat(document.getElementById('dn-itbis')?.value) || 0;
+  const itbis = isExemptReason ? 0 : Math.round((items.length > 0 && !document.getElementById('dn-itbis')?.dataset.manual
+    ? items.reduce((s, it) => s + (it.itbis || 0), 0)
+    : manualItbis) * 100) / 100;
+  const total = Math.round((subtotal + itbis) * 100) / 100;
+
+  const concept = conceptRaw || (items.length > 0 ? `${items.length} cargo(s) registrados (${items[0].description})` : '');
+
+  if (!client || (!concept && items.length === 0) || total <= 0) {
+    showToast('❌ Completa el cliente, al menos un cargo o concepto y el monto a debitar', 'error');
+    return;
+  }
+
+  if (isFiscal && /^(B01|E31)/i.test(ncfModified) && !nit) {
+    showToast('⚠️ DGII: Para modificar una factura de Crédito Fiscal (B01/E31), debes indicar el RNC/Cédula del cliente', 'warning');
     return;
   }
 
   const dn = {
     id: `ND-${Date.now().toString().slice(-6)}`,
-    ncfType: 'B03',
-    ncf,
-    invoiceRef, ncfModified,
-    client, nit, date, reason, concept,
-    subtotal, itbis, total,
+    isFiscal,
+    ncfType: isFiscal ? ncf.slice(0, 3).toUpperCase() : 'INTERNA',
+    ncf: isFiscal ? ncf : '',
+    ncfExpiry: isFiscal ? (ncfExpiry || `${date.slice(0, 4)}-12-31`) : '',
+    invoiceRef,
+    invoiceDate,
+    ncfModified,
+    ncfMod: ncfModified,
+    client,
+    nit,
+    date,
+    reason,
+    isExemptReason,
+    concept,
+    items,
+    subtotalGravado,
+    subtotalExento,
+    subtotal,
+    itbis,
+    total,
     createdAt: new Date().toISOString()
   };
 
   saveDebitNote(dn);
 
-  if (ncf && ncf.startsWith('B03')) {
+  if (isFiscal && ncf.startsWith('B03')) {
     consumeNcfSequence('B03');
+  } else if (isFiscal && ncf.startsWith('E33')) {
+    consumeNcfSequence('E33');
   }
 
   if (typeof addFinanceEntry === 'function') {
     addFinanceEntry('ingreso', {
-      concept: `Nota de Débito ${dn.id} a ${dn.invoiceRef || 'Factura'} (${dn.client})`,
+      concept: `Nota de Débito ${dn.id} a ${dn.ncfModified || dn.invoiceRef || 'Factura'} (${dn.client})`,
       amount: total, date, category: 'Cargos e Intereses', ref: dn.id
     });
   }
@@ -3295,12 +3826,16 @@ function printDebitNotePDF(dnId) {
   }
 }
 
-function deleteDebitNote(dnId) {
-  if (!confirm(`¿Eliminar la Nota de Débito ${dnId}?`)) return;
+async function deleteDebitNote(dnId) {
+  const ok = (window.AppDialog && typeof window.AppDialog.confirm === 'function')
+    ? await window.AppDialog.confirm(`¿Eliminar la Nota de Débito ${dnId}?`, 'Eliminar Nota de Débito')
+    : confirm(`¿Eliminar la Nota de Débito ${dnId}?`);
+  if (!ok) return;
   const list = getAllDebitNotes().filter(n => n.id !== dnId);
   localStorage.setItem(userKey('recim_debit_notes'), JSON.stringify(list));
   initDebitNotesView();
   showToast('Nota de Débito eliminada', 'info');
+  if (typeof window.forceSync === 'function') { try { window.forceSync(); } catch (_) {} }
 }
 
 // =============================================
@@ -3413,7 +3948,7 @@ function renderCreditNotesPage(container, prefill = null) {
   container.innerHTML = `
     <div class="page-header" style="margin-bottom: 16px;">
       <div>
-        <h2 class="section-title">Notas de Crédito (NCF B04)</h2>
+        <h2 class="section-title">Notas de Crédito (B04 / E34 / Interna)</h2>
         <p class="section-subtitle">Modificación y reducción de valor de facturas según normativa DGII</p>
       </div>
     </div>
@@ -3430,7 +3965,7 @@ function renderDebitNotesPage(container) {
   container.innerHTML = `
     <div class="page-header" style="margin-bottom: 16px;">
       <div>
-        <h2 class="section-title">Notas de Débito (NCF B03)</h2>
+        <h2 class="section-title">Notas de Débito (B03 / E33 / Interna)</h2>
         <p class="section-subtitle">Recargos, intereses o aumentos de valor sobre facturas según normativa DGII</p>
       </div>
     </div>

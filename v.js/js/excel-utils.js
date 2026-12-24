@@ -180,10 +180,15 @@ function buildInvoiceSheet(invoices, isBitacoraList = false) {
     let rowNum = 2;
 
     invoices.forEach(inv => {
+        if (!inv) return;
         const invDate = _extractValidDate(inv);
         (inv.items || []).forEach(item => {
-            const pBuy = item.priceBuy || item.uprice || 0;
-            const pSell = item.priceSell || 0;
+            if (!item) return;
+            const pBuy = Number(item.priceBuy ?? item.uprice) || 0;
+            const pSell = Number(item.priceSell) || 0;
+            const qty = Number(item.qty) || 0;
+            const peso = Number(item.peso) || 0;
+            const matName = item.name || item.desc || 'Material';
             const qtyCol = isBitacoraList ? 'E' : 'F';
             const costCol = isBitacoraList ? 'H' : 'H';
             const sellCol = isBitacoraList ? 'I' : 'I';
@@ -191,8 +196,8 @@ function buildInvoiceSheet(invoices, isBitacoraList = false) {
             const tSellCol = isBitacoraList ? 'K' : 'K';
             
             const r = isBitacoraList 
-              ? [inv.id, invDate, inv.client || '—', item.name || '', item.qty || 0, item.unit || 'lb', item.peso || 0, pBuy, pSell, {f: `${qtyCol}${rowNum}*${costCol}${rowNum}`}, {f: `${qtyCol}${rowNum}*${sellCol}${rowNum}`}, {f: `${tSellCol}${rowNum}-${tCostCol}${rowNum}`}, inv.notes || '']
-              : [inv.id, invDate, inv.client || inv.company || '—', inv.type || 'basic', item.name || item.desc || '', item.qty || 0, item.unit || 'kg', pBuy, pSell, {f: `${qtyCol}${rowNum}*${costCol}${rowNum}`}, {f: `${qtyCol}${rowNum}*${sellCol}${rowNum}`}, {f: `${tSellCol}${rowNum}-${tCostCol}${rowNum}`}, inv.notes || ''];
+              ? [inv.id || '—', invDate, inv.client || '—', matName, qty, item.unit || 'lb', peso, pBuy, pSell, {f: `${qtyCol}${rowNum}*${costCol}${rowNum}`}, {f: `${qtyCol}${rowNum}*${sellCol}${rowNum}`}, {f: `${tSellCol}${rowNum}-${tCostCol}${rowNum}`}, inv.notes || '']
+              : [inv.id || '—', invDate, inv.client || inv.company || '—', inv.type || 'basic', matName, qty, item.unit || 'kg', pBuy, pSell, {f: `${qtyCol}${rowNum}*${costCol}${rowNum}`}, {f: `${qtyCol}${rowNum}*${sellCol}${rowNum}`}, {f: `${tSellCol}${rowNum}-${tCostCol}${rowNum}`}, inv.notes || ''];
             
             rows.push(r);
             rowNum++;
@@ -203,7 +208,15 @@ function buildInvoiceSheet(invoices, isBitacoraList = false) {
 
 function buildFinanceSheet(dataList, sheetName) {
     const headers = ['ID', 'Fecha', 'Concepto', 'Monto', 'Categoría', 'Notas', 'ID Referencia'];
-    const rows = dataList.map(item => [item.id, _extractValidDate(item), item.concept, item.amount, item.category || 'General', item.notes || '', item.ref || '']);
+    const rows = (dataList || []).map(item => [
+        item.id || '—',
+        _extractValidDate(item),
+        item.concept || '',
+        Number(item.amount) || 0,
+        item.category || 'General',
+        item.notes || '',
+        item.ref || ''
+    ]);
     return { name: sheetName, data: [headers, ...rows] };
 }
 
@@ -277,9 +290,9 @@ function buildCombinedFinanceSheet(incomes, expenses, invoices = []) {
         let ing = 0;
         let egr = 0;
         if (item.type === 'income') {
-            ing = item.amount || 0;
+            ing = Number(item.amount) || 0;
         } else {
-            egr = item.amount || 0;
+            egr = Number(item.amount) || 0;
         }
         
         // Fórmula para el balance general:
@@ -376,7 +389,7 @@ function exportarExcelResiduos(invoice) {
         const ws2Data = [
             ['Campo', 'Valor'], 
             ['Fecha', fmtFecha(invoice.date)], 
-            ['ID Factura', invoice.id], 
+            ['ID Factura', invoice.id || '—'], 
             ['Tipo de Comprobante', invoice.ncfType ? `${invoice.ncfType} - ${invoice.typeName || 'Comprobante Fiscal'}` : (invoice.typeName || 'Factura Estándar')],
             ['NCF', invoice.ncf || 'Interna'],
             ['Método de Pago', invoice.payMethod || invoice.paymentMethod || 'Efectivo'],
@@ -386,7 +399,7 @@ function exportarExcelResiduos(invoice) {
             [`Total comprado ${cur.code}`, totalCompra], 
             [`Total vendido ${cur.code}`, totalVenta],
             [`Ganancia total ${cur.code}`, totalVenta - totalCompra], 
-            ['Residuo principal', principal.name || '—'], 
+            ['Residuo principal', principal.name || principal.desc || '—'], 
             ['Usuario', getUsuarioNombre()]
         ];
         const ws2 = formatAndStyleWorksheet(XLSX.utils.aoa_to_sheet(ws2Data));
@@ -396,7 +409,7 @@ function exportarExcelResiduos(invoice) {
         const ws3 = formatAndStyleWorksheet(XLSX.utils.aoa_to_sheet(buildMaterialsSheet().data));
         XLSX.utils.book_append_sheet(wb, ws3, 'Catalogo_Codigos');
 
-        downloadExcel(wb, `Residuos_${invoice.id}_${(invoice.date || '').replace(/-/g, '')}.xlsx`);
+        downloadExcel(wb, `Residuos_${invoice.id || 'registro'}_${(invoice.date || new Date().toISOString().split('T')[0]).replace(/-/g, '')}.xlsx`);
     } catch (err) {
         console.error(err);
         showToast('❌ Error al generar Excel', 'error');
@@ -462,12 +475,14 @@ function exportBitacorasListToExcel(bitacoras) {
         const matSummary = {};
         bitacoras.forEach(b => {
             (b.items || []).forEach(item => {
-                const mid = item.matId || item.name;
-                if (!matSummary[mid]) matSummary[mid] = { 'Material': item.name, 'Cant. Total': 0, 'Peso Total (kg)': 0, 'Inversión Total': 0, 'Venta Est.': 0 };
-                matSummary[mid]['Cant. Total'] += (item.qty || 0);
-                matSummary[mid]['Peso Total (kg)'] += (item.peso || 0);
-                matSummary[mid]['Inversión Total'] += (item.totalCompra || 0);
-                matSummary[mid]['Venta Est.'] += (item.totalVenta || 0);
+                if (!item) return;
+                const matName = item.name || item.desc || 'Material';
+                const mid = item.matId || matName;
+                if (!matSummary[mid]) matSummary[mid] = { 'Material': matName, 'Cant. Total': 0, 'Peso Total (kg)': 0, 'Inversión Total': 0, 'Venta Est.': 0 };
+                matSummary[mid]['Cant. Total'] += (Number(item.qty) || 0);
+                matSummary[mid]['Peso Total (kg)'] += (Number(item.peso) || 0);
+                matSummary[mid]['Inversión Total'] += (Number(item.totalCompra) || 0);
+                matSummary[mid]['Venta Est.'] += (Number(item.totalVenta) || 0);
             });
         });
 
@@ -487,6 +502,48 @@ function exportBitacorasListToExcel(bitacoras) {
         showToast('❌ Error al exportar bitácoras', 'error');
     }
 }
+
+function exportFinanceToExcel(type = 'ingreso') {
+    if (typeof XLSX === 'undefined') {
+        if (typeof showToast === 'function') showToast('❌ Librería Excel no disponible', 'error');
+        return;
+    }
+    try {
+        const isIncome = type === 'ingreso';
+        const baseKey = isIncome ? 'recim_ingresos' : 'recim_egresos';
+        const storageKey = typeof userKey === 'function' ? userKey(baseKey) : baseKey;
+        const entries = JSON.parse(localStorage.getItem(storageKey) || '[]');
+        const sheetTitle = isIncome ? 'Ingresos' : 'Egresos';
+
+        if (typeof showToast === 'function') showToast(`📊 Generando Excel de ${sheetTitle}...`, 'info');
+        const wb = XLSX.utils.book_new();
+
+        const s1 = buildFinanceSheet(entries, sheetTitle);
+        XLSX.utils.book_append_sheet(wb, formatAndStyleWorksheet(XLSX.utils.aoa_to_sheet(s1.data)), s1.name);
+
+        // Hoja 2: Resumen por Categoría
+        const catTotals = {};
+        let grandTotal = 0;
+        entries.forEach(item => {
+            const cat = item.category || 'General';
+            const amt = Number(item.amount) || 0;
+            catTotals[cat] = (catTotals[cat] || 0) + amt;
+            grandTotal += amt;
+        });
+        const sumRows = Object.entries(catTotals)
+            .sort((a, b) => b[1] - a[1])
+            .map(([cat, total]) => [cat, total, grandTotal > 0 ? +((total / grandTotal) * 100).toFixed(1) : 0]);
+        sumRows.push(['TOTAL GENERAL', grandTotal, entries.length > 0 ? 100 : 0]);
+        const wsSum = formatAndStyleWorksheet(XLSX.utils.aoa_to_sheet([['Categoría', 'Monto Total', 'Porcentaje (%)'], ...sumRows]));
+        XLSX.utils.book_append_sheet(wb, wsSum, 'Resumen_Categorias');
+
+        downloadExcel(wb, `${sheetTitle}_Reciminsa_${new Date().toISOString().split('T')[0]}.xlsx`);
+    } catch (err) {
+        console.error(err);
+        if (typeof showToast === 'function') showToast('❌ Error al exportar finanzas a Excel', 'error');
+    }
+}
+window.exportFinanceToExcel = exportFinanceToExcel;
 
 // ---------------------------------------------------------
 // IMPORT FUNCTIONS

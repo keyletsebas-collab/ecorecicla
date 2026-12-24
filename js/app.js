@@ -18,9 +18,12 @@ function showToast(message, type = 'success') {
         document.body.appendChild(container);
     }
 
-    // Haptic vibration feedback for mobile devices
+    // Haptic vibration feedback for mobile devices (only after user activation)
     try {
-        if (navigator.vibrate) {
+        const canVibrate = typeof navigator !== 'undefined' &&
+            typeof navigator.vibrate === 'function' &&
+            (navigator.userActivation ? navigator.userActivation.hasBeenActive : false);
+        if (canVibrate) {
             if (type === 'error') navigator.vibrate([30, 50, 30]);
             else if (type === 'warning') navigator.vibrate([25]);
             else navigator.vibrate([15]);
@@ -36,7 +39,19 @@ function showToast(message, type = 'success') {
     else if (type === 'warning') icon = '⚠️';
     else if (type === 'info') icon = 'ℹ️';
 
-    toast.innerHTML = `<span style="font-size:1.15rem; flex-shrink:0;">${icon}</span><span style="flex:1;">${message}</span>`;
+    let cleanMsg = String(message ?? '').trimStart();
+    if (cleanMsg.startsWith(icon)) {
+        cleanMsg = cleanMsg.slice(icon.length).trimStart();
+    }
+
+    const iconSpan = document.createElement('span');
+    iconSpan.style.cssText = 'font-size:1.15rem; flex-shrink:0;';
+    iconSpan.textContent = icon;
+    const msgSpan = document.createElement('span');
+    msgSpan.style.flex = '1';
+    msgSpan.textContent = cleanMsg;
+    toast.appendChild(iconSpan);
+    toast.appendChild(msgSpan);
     container.appendChild(toast);
 
     setTimeout(() => {
@@ -53,9 +68,9 @@ const PAGE_TITLE_KEYS = {
     historial: 'page.historial',
     bitacoras: 'page.bitacoras',
     facturas: 'page.facturas',
-    nota_credito: 'Notas de Crédito (B04)',
-    nota_debito: 'Notas de Débito (B03)',
-    manejo_dgii: 'Manejo DGII – Formatos y Declaraciones Fiscales',
+    nota_credito: 'page.nota_credito',
+    nota_debito: 'page.nota_debito',
+    manejo_dgii: 'page.manejo_dgii',
     codigos: 'page.codigos',
     clientes: 'page.clientes',
     ingresos: 'page.ingresos',
@@ -63,7 +78,8 @@ const PAGE_TITLE_KEYS = {
     ajustes: 'page.ajustes',
     empresas: 'page.empresas',
     ecologia: 'page.ecologia',
-    precios: 'page.precios'
+    precios: 'page.precios',
+    colaboradores: 'page.colaboradores'
 };
 
 // ---- Current page tracker (used by sync.js) ----
@@ -85,10 +101,16 @@ function setCurrentPage(pageName) { _currentPage = pageName; }
  * another tab modifies shared localStorage data.
  */
 function rerenderCurrentPage() {
+    if (typeof applyModuleVisibility === 'function') {
+        applyModuleVisibility();
+    }
     const pageName = _currentPage;
     if (!pageName) return;
-    const target = document.getElementById(`page-${pageName}`);
+    const realPageName = pageName === 'empresas' ? 'facturas' : pageName;
+    const target = document.getElementById(`page-${realPageName}`);
     if (!target) return;
+    const titleEl = document.getElementById('topbar-title');
+    if (titleEl) titleEl.textContent = t(PAGE_TITLE_KEYS[pageName] || pageName);
     switch (pageName) {
         case 'historial': renderHistoryPage(target); break;
         case 'bitacoras': renderBitacorasPage(target); break;
@@ -103,7 +125,8 @@ function rerenderCurrentPage() {
         case 'egresos': renderEgresosPage(target); break;
         case 'ajustes': renderSettingsPage(target); break;
         case 'ecologia': renderEcologyPage(target); break;
-        case 'precios': renderPricesPage(target); break;
+        case 'precios': if (typeof renderPricesPage === 'function') renderPricesPage(target); break;
+        case 'colaboradores': if (typeof renderCollaboratorsPage === 'function') renderCollaboratorsPage(target); break;
     }
 }
 
@@ -118,11 +141,18 @@ function navigate(pageName, subTab = null) {
         }
     }
 
-    // Block navigation if module is disabled by the user
+    // Block privilege escalation into colaboradores when user is non-admin collaborator inside a company
+    if (pageName === 'colaboradores' && typeof isCurrentUserAdminOrFounder === 'function' && !isCurrentUserAdminOrFounder()) {
+        showToast(t('colab.nav_restricted'), 'warning');
+        if (_currentPage !== 'historial') navigate('historial');
+        return;
+    }
+
+    // Block navigation if module is disabled by the user or collaborator permissions
     if (pageName !== 'historial' && pageName !== 'ajustes' && typeof getModuleConfig === 'function') {
         const config = getModuleConfig();
         if (config[pageName] === false) {
-            navigate('historial');
+            if (_currentPage !== 'historial') navigate('historial');
             return;
         }
     }
@@ -165,7 +195,7 @@ function navigate(pageName, subTab = null) {
         case 'egresos': renderEgresosPage(target); break;
         case 'ajustes': renderSettingsPage(target); break;
         case 'ecologia': renderEcologyPage(target); break;
-        case 'precios': renderPricesPage(target); break;
+        case 'precios': if (typeof renderPricesPage === 'function') renderPricesPage(target); break;
         case 'colaboradores': renderCollaboratorsPage(target); break;
     }
 }
@@ -183,9 +213,10 @@ function setTopbarDate() {
 // ---- Init app after login ----
 function initApp(user) {
     // Check device IMEI fingerprint and subscription state
-    if (typeof checkSubscriptionAndDevice === 'function') {
+    if (!window.__subCheckedOnBoot && typeof checkSubscriptionAndDevice === 'function') {
         checkSubscriptionAndDevice();
     }
+    window.__subCheckedOnBoot = false;
 
     // Hide auth, show app
     document.getElementById('auth-screen').classList.add('hidden');
@@ -219,10 +250,20 @@ function initApp(user) {
     } catch (_) {}
     navigate(defaultPage);
 
-    // Pull correct data from Firebase cloud immediately on boot
+    // Pull correct data from cloud immediately on boot
     if (window.syncPullData) {
         const dbId = user.familyId ? `family_${user.familyId}` : user.accountId;
-        window.syncPullData(dbId);
+        Promise.resolve(window.syncPullData(dbId)).then(() => {
+            if (typeof applySettings === 'function') applySettings();
+            if (typeof updateQuickLangUI === 'function') {
+                const lang = (typeof getSettings === 'function' ? getSettings().language : null) || 'es';
+                updateQuickLangUI(lang);
+            }
+            if (typeof updateSidebarLabels === 'function') updateSidebarLabels();
+            if (typeof applyModuleVisibility === 'function') {
+                applyModuleVisibility();
+            }
+        }).catch(() => {});
     }
 
     // Pull Google Drive settings from Supabase on boot
@@ -246,7 +287,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (installedVersion) {
                 fetch('https://raw.githubusercontent.com/keyletsebas-collab/ecorecicla/main/version.json?t=' + Date.now())
                     .then(r => r.json())
-                    .then(data => {
+                    .then(async data => {
                         if (data && data.Version) {
                             const remote = data.Version.replace('v', '').trim();
                             const local = installedVersion.replace('v', '').trim();
@@ -265,7 +306,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             }
                             
                             if (isNewer(remote, local)) {
-                                const confirmDownload = confirm(`¡Actualización Detectada!\n\nHay una nueva versión o parche disponible (${data.Version}). ¿Deseas descargar el instalador ahora?`);
+                                const confirmDownload = await window.AppDialog.confirm(`¡Actualización Detectada!\n\nHay una nueva versión o parche disponible (${data.Version}). ¿Deseas descargar el instalador ahora?`, 'Actualización Disponible');
                                 if (confirmDownload) {
                                     window.location.href = data.DownloadUrl || 'https://github.com/keyletsebas-collab/ecorecicla/raw/main/Instalar_Reciminsa.exe';
                                 }
@@ -292,24 +333,28 @@ document.addEventListener('DOMContentLoaded', () => {
         updateSidebarLabels();
     }
 
-    // Verify subscription and device integrity on load
+    // Verify subscription and device integrity on load (skip duplicate call inside initApp if just checked)
+    let _checkedSubOnBoot = false;
     if (localStorage.getItem('recim_session') && typeof checkSubscriptionAndDevice === 'function') {
         checkSubscriptionAndDevice();
+        _checkedSubOnBoot = true;
     }
+    window.__subCheckedOnBoot = _checkedSubOnBoot;
 
     const session = localStorage.getItem('recim_session');
     if (session) {
         try {
             const user = JSON.parse(session);
             
-            // Verificación criptográfica de la sesión
+            // Verificación criptográfica estricta de la sesión (sin auto-curación)
             if (user && user.accountId && typeof calculateSecureChecksum === 'function') {
                 const expectedSig = calculateSecureChecksum(user.accountId, user.email, user.familyId);
-                if (user.signature !== expectedSig) {
-                    user.signature = expectedSig;
-                    try {
-                        localStorage.setItem('recim_session', JSON.stringify(user));
-                    } catch (_) {}
+                if (!user.signature || user.signature !== expectedSig) {
+                    console.warn('⛔ Sesión manipulada o firma inválida. Redirigiendo al inicio de sesión.');
+                    try { localStorage.removeItem('recim_session'); } catch (_) {}
+                    document.getElementById('app-screen')?.classList.add('hidden');
+                    document.getElementById('auth-screen')?.classList.remove('hidden');
+                    return;
                 }
             }
             
@@ -373,6 +418,10 @@ document.addEventListener('DOMContentLoaded', () => {
                                 cachedSession.familyId = newFamilyId;
                                 sessionChanged = true;
                             }
+                            if (data.role && cachedSession.role !== data.role) {
+                                cachedSession.role = data.role;
+                                sessionChanged = true;
+                            }
                             if (oldName !== newName) {
                                 cachedSession.name = newName;
                                 sessionChanged = true;
@@ -392,16 +441,25 @@ document.addEventListener('DOMContentLoaded', () => {
                             if (nameEl) nameEl.textContent = newName.split(' | ')[0].trim();
                             if (avatarEl) avatarEl.textContent = newAvatar;
 
-                            // If familyId changed, we need to trigger sync pull for the new ID
+                            // If familyId changed, purge old family keys & trigger sync pull for the new ID
                             if (oldFamilyId !== newFamilyId) {
+                                if (oldFamilyId && typeof purgeFamilyLocalStorageKeys === 'function') {
+                                    purgeFamilyLocalStorageKeys(oldFamilyId);
+                                }
                                 const newDbId = newFamilyId ? `family_${newFamilyId}` : cachedSession.accountId;
                                 showToast('🔄 Tu estado de empresa ha cambiado. Actualizando datos...', 'info');
                                 if (window.syncPullData) {
-                                    window.syncPullData(newDbId);
+                                    Promise.resolve(window.syncPullData(newDbId)).then(() => {
+                                        if (typeof applySettings === 'function') applySettings();
+                                        if (typeof updateSidebarLabels === 'function') updateSidebarLabels();
+                                        if (typeof applyModuleVisibility === 'function') applyModuleVisibility();
+                                    }).catch(() => {});
                                 }
                                 if (typeof getCurrentPage === 'function' && getCurrentPage() === 'ajustes') {
                                     rerenderCurrentPage();
                                 }
+                            } else if (typeof applyModuleVisibility === 'function') {
+                                applyModuleVisibility();
                             }
                         }
                     })
@@ -488,7 +546,8 @@ async function handleAppRefresh() {
 
 function toggleLanguageQuickly() {
     const current = (typeof getSettings === 'function' ? getSettings().language : localStorage.getItem('recim_language')) || 'es';
-    const next = current === 'es' ? 'en' : 'es';
+    const order = ['es', 'en', 'pt'];
+    const next = order[(order.indexOf(current) + 1) % order.length];
     if (typeof handleLangChange === 'function') {
         handleLangChange(next);
     } else {
@@ -510,6 +569,9 @@ function updateQuickLangUI(lang) {
     if (lang === 'es') {
         flagEl.textContent = '🇪🇸';
         labelEl.textContent = 'ES';
+    } else if (lang === 'pt') {
+        flagEl.textContent = '🇧🇷';
+        labelEl.textContent = 'PT';
     } else {
         flagEl.textContent = '🇺🇸';
         labelEl.textContent = 'EN';

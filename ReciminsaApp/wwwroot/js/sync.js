@@ -22,6 +22,7 @@
         { pattern: 'recim_company_admin', pages: ['ajustes', 'colaboradores'], label: '👑 Admin de Empresa' },
         { pattern: 'recim_collaborators', pages: ['colaboradores', 'ingresos', 'egresos', 'bitacoras'], label: '🤝 Colaboradores' },
         { pattern: 'recim_company_shared_settings', pages: ['ajustes'], label: '⚙️ Ajustes de Empresa' },
+        { pattern: 'recim_settings', pages: ['ajustes'], label: '⚙️ Preferencias' },
         { pattern: 'recim_company_id', pages: ['ajustes'], label: '🏢 ID de Empresa' },
         { pattern: 'recim_backup_frequency', pages: ['ajustes'], label: '⏱️ Frecuencia de Respaldo' },
         { pattern: 'recim_gdrive_folder', pages: ['ajustes'], label: '📁 Carpeta Google Drive' },
@@ -202,9 +203,128 @@
     }
 
     let lastPushTime = 0;
+    const initialPulledDbs = new Set();
+
+    const COMPANY_BRAND_FIELDS = [
+        'companyName', 'companyRNC', 'companyPhone', 'companyEmail',
+        'companyAddress', 'companyLogo', 'companySlogan', 'userEmail', 'userPhone'
+    ];
+    const UI_PREF_FIELDS = ['colorTheme', 'darkMode', 'language', 'currency'];
+
+    function _parseTsMs(obj, field) {
+        if (!obj || typeof obj !== 'object') return 0;
+        const raw = obj[field];
+        if (!raw) return 0;
+        const t = Date.parse(raw);
+        return isNaN(t) ? 0 : t;
+    }
 
     /**
-     * Push current localStorage data to Supabase (Relational Tables + user_data fallback).
+     * Lossless merge for settings / company branding objects so an empty or partial
+     * localStorage (e.g. fresh localhost or reinstall) NEVER wipes existing cloud data,
+     * while explicit edits and explicit resets always propagate cleanly.
+     */
+    function mergeSettingsObjects(remoteObj, localObj, preferLocal = false) {
+        const r = (remoteObj && typeof remoteObj === 'object' && !Array.isArray(remoteObj)) ? remoteObj : {};
+        const l = (localObj && typeof localObj === 'object' && !Array.isArray(localObj)) ? localObj : {};
+
+        const rUpdated = Math.max(_parseTsMs(r, '_updatedAt'), _parseTsMs(r, 'updatedAt'));
+        const lUpdated = Math.max(_parseTsMs(l, '_updatedAt'), _parseTsMs(l, 'updatedAt'));
+        const rReset = _parseTsMs(r, '_explicitResetAt');
+        const lReset = _parseTsMs(l, '_explicitResetAt');
+
+        const localWins = preferLocal ? (lUpdated >= rUpdated) : (lUpdated > rUpdated);
+        const merged = localWins ? { ...r, ...l } : { ...l, ...r };
+
+        // Preserve structural metadata arrays/ids if missing in winner
+        if (Array.isArray(r.branches) && (!Array.isArray(merged.branches) || merged.branches.length === 0)) {
+            merged.branches = r.branches;
+        }
+        if (Array.isArray(r.companyAdmins) && (!Array.isArray(merged.companyAdmins) || merged.companyAdmins.length === 0)) {
+            merged.companyAdmins = r.companyAdmins;
+        }
+        if (r.companyFounderId && !merged.companyFounderId) {
+            merged.companyFounderId = r.companyFounderId;
+        }
+
+        // For company branding fields, avoid wiping populated values with blanks unless explicitly reset
+        COMPANY_BRAND_FIELDS.forEach(f => {
+            const rv = r[f];
+            const lv = l[f];
+            const rHas = rv !== undefined && rv !== null && String(rv).trim() !== '';
+            const lHas = lv !== undefined && lv !== null && String(lv).trim() !== '';
+
+            if (localWins) {
+                if (!lHas && rHas) {
+                    // Only allow blank local value to clear remote if user explicitly cleared/reset more recently
+                    const localExplicitlyCleared = (lReset > rUpdated) || (Object.prototype.hasOwnProperty.call(l, f) && lUpdated > rUpdated && lUpdated > 1700000000000);
+                    if (!localExplicitlyCleared) {
+                        merged[f] = rv;
+                    }
+                }
+            } else {
+                if (!rHas && lHas) {
+                    const remoteExplicitlyCleared = (rReset > lUpdated && rReset > 1700000000000);
+                    if (!remoteExplicitlyCleared) {
+                        merged[f] = lv;
+                    }
+                }
+            }
+        });
+
+        const maxTs = Math.max(rUpdated, lUpdated);
+        if (maxTs > 0) merged._updatedAt = new Date(maxTs).toISOString();
+        const maxReset = Math.max(rReset, lReset);
+        if (maxReset > 0) merged._explicitResetAt = new Date(maxReset).toISOString();
+
+        return merged;
+    }
+
+    function applyHydratedSettingsToUI() {
+        try {
+            if (typeof applySettings === 'function') applySettings();
+        } catch (_) {}
+        try {
+            const lang = (typeof getSettings === 'function' ? getSettings().language : null) || 'es';
+            if (typeof updateQuickLangUI === 'function') updateQuickLangUI(lang);
+            if (typeof updateSidebarLabels === 'function') updateSidebarLabels();
+        } catch (_) {}
+    }
+
+    // Relational tables (invoices, finances, clients, materials, collaborators) are optional;
+    // when absent in Supabase schema (404 PGRST205), user_data holds all WATCHED_KEYS cleanly.
+    const RELATIONAL_SYNC_FLAG_KEY = 'recim_relational_tables_enabled';
+    let relationalSyncAvailable = false;
+    try {
+        relationalSyncAvailable = localStorage.getItem(RELATIONAL_SYNC_FLAG_KEY) === 'true';
+    } catch (_) {
+        relationalSyncAvailable = false;
+    }
+
+    function isRelationalTableMissingError(err, status) {
+        if (status === 404) return true;
+        if (!err) return false;
+        const msg = String(err.message || err.details || '');
+        return err.code === 'PGRST205' || err.status === 404 || msg.includes('Could not find the table') || msg.includes('404');
+    }
+
+    function disableRelationalSync() {
+        relationalSyncAvailable = false;
+        try {
+            localStorage.setItem(RELATIONAL_SYNC_FLAG_KEY, 'false');
+        } catch (_) {}
+    }
+
+    function formatSyncError(err) {
+        if (!err) return 'Error desconocido';
+        if (typeof err === 'string') return err;
+        return err.message || err.details || err.hint || err.code || (() => {
+            try { return JSON.stringify(err); } catch (_) { return String(err); }
+        })();
+    }
+
+    /**
+     * Push current localStorage data to Supabase (user_data + optional Relational Tables).
      */
     async function syncPushData(force = false) {
         if (!isSupabaseActive || !supabaseClient) return;
@@ -231,54 +351,91 @@
         });
 
         try {
-            // Sincronización relacional a nivel de fila individual por entidad
-            const entityMap = [
-                { pattern: 'recim_invoices', table: 'invoices' },
-                { pattern: 'recim_ingresos', table: 'finances', type: 'ingreso' },
-                { pattern: 'recim_egresos', table: 'finances', type: 'egreso' },
-                { pattern: 'recim_clients', table: 'clients' },
-                { pattern: 'recim_material_codes', table: 'materials' },
-                { pattern: 'recim_collaborators', table: 'collaborators' }
-            ];
+            if (relationalSyncAvailable) {
+                // Sincronización relacional opcional a nivel de fila individual por entidad
+                const entityMap = [
+                    { pattern: 'recim_invoices', table: 'invoices' },
+                    { pattern: 'recim_ingresos', table: 'finances', type: 'ingreso' },
+                    { pattern: 'recim_egresos', table: 'finances', type: 'egreso' },
+                    { pattern: 'recim_clients', table: 'clients' },
+                    { pattern: 'recim_material_codes', table: 'materials' },
+                    { pattern: 'recim_collaborators', table: 'collaborators' }
+                ];
 
-            for (const ent of entityMap) {
-                const val = localStorage.getItem(userKey(ent.pattern));
-                if (val) {
-                    try {
-                        const items = JSON.parse(val);
-                        if (Array.isArray(items) && items.length > 0) {
-                            const rows = items.map(item => {
-                                const itemId = String(item.id || item.code || `${ent.pattern}_${Date.now()}_${Math.random()}`);
-                                return {
-                                    id: itemId,
-                                    db_id: dbId,
-                                    type: ent.type || item.type || null,
-                                    data: item,
-                                    updated_at: new Date().toISOString()
-                                };
-                            });
-                            for (let i = 0; i < rows.length; i += 50) {
-                                const chunk = rows.slice(i, i + 50);
-                                await supabaseClient.from(ent.table).upsert(chunk);
+                for (const ent of entityMap) {
+                    if (!relationalSyncAvailable) break;
+                    const val = localStorage.getItem(userKey(ent.pattern));
+                    if (val) {
+                        try {
+                            const items = JSON.parse(val);
+                            if (Array.isArray(items) && items.length > 0) {
+                                const rows = items.map(item => {
+                                    const itemId = String(item.id || item.code || `${ent.pattern}_${Date.now()}_${Math.random()}`);
+                                    return {
+                                        id: itemId,
+                                        db_id: dbId,
+                                        type: ent.type || item.type || null,
+                                        data: item,
+                                        updated_at: new Date().toISOString()
+                                    };
+                                });
+                                for (let i = 0; i < rows.length; i += 50) {
+                                    const chunk = rows.slice(i, i + 50);
+                                    const { error: relErr, status: relStatus } = await supabaseClient.from(ent.table).upsert(chunk);
+                                    if (relErr) {
+                                        if (isRelationalTableMissingError(relErr, relStatus)) {
+                                            disableRelationalSync();
+                                            break;
+                                        }
+                                        console.warn(`⚠️ Error insertando filas relacionales en ${ent.table}:`, formatSyncError(relErr));
+                                    }
+                                }
                             }
+                        } catch (e) {
+                            console.warn(`⚠️ Error insertando filas relacionales en ${ent.table}:`, formatSyncError(e));
                         }
-                    } catch (e) {
-                        console.warn(`⚠️ Error insertando filas relacionales en ${ent.table}:`, e);
                     }
                 }
             }
 
-            // Respaldo secundario en user_data
-            const finalData = hasData ? dataToSync : {};
-            await supabaseClient
+            // Respaldo principal / unificado en user_data (fusión segura para NO borrar claves de la nube desde un localhost vacío)
+            let existingRemoteData = {};
+            try {
+                const { data: existingRow } = await supabaseClient
+                    .from('user_data')
+                    .select('data')
+                    .eq('id', dbId)
+                    .maybeSingle();
+                if (existingRow && existingRow.data && typeof existingRow.data === 'object') {
+                    existingRemoteData = existingRow.data;
+                }
+            } catch (_) {}
+
+            const finalData = { ...existingRemoteData };
+            if (hasData) {
+                Object.keys(dataToSync).forEach(k => {
+                    const localVal = dataToSync[k];
+                    const remoteVal = existingRemoteData[k];
+                    if (k === 'recim_company_shared_settings' || k === 'recim_settings') {
+                        finalData[k] = mergeSettingsObjects(remoteVal, localVal, true);
+                    } else if (!initialPulledDbs.has(dbId) && Array.isArray(localVal) && Array.isArray(remoteVal)) {
+                        finalData[k] = mergeItemsById(localVal, remoteVal);
+                    } else {
+                        finalData[k] = localVal;
+                    }
+                });
+            }
+
+            const { error: udErr } = await supabaseClient
                 .from('user_data')
                 .upsert({
                     id: dbId,
                     data: finalData,
                     updated_at: new Date().toISOString()
                 });
+            if (udErr) throw udErr;
 
-            console.log(`☁️ Cloud Relational Push: Filas relacionales insertadas/actualizadas para DB: ${dbId}`);
+            console.log(`☁️ Cloud Sync Push: Datos sincronizados en user_data para DB: ${dbId}`);
             
             // Sincronizar también con Google Drive (respaldo dual automático)
             syncPushGDrive(finalData, force).then(ok => {
@@ -296,7 +453,7 @@
 
             return true;
         } catch (err) {
-            console.error('Supabase Sync Push Error:', err);
+            console.error('Supabase Sync Push Error:', formatSyncError(err));
             return false;
         }
     }
@@ -384,19 +541,21 @@
         console.log(`📡 Enviando respaldo a Google Drive folderId: ${folderId}`);
         
         try {
-            await fetch(scriptUrl, {
+            const gdriveRes = await fetch(scriptUrl, {
                 method: 'POST',
+                keepalive: bodyPayload.length < 60000,
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                 body: bodyPayload
-            }).catch(err => {
-                console.warn('Fetch fallback caught:', err);
             });
+            if (gdriveRes && typeof gdriveRes.text === 'function') {
+                await gdriveRes.text().catch(() => '');
+            }
 
             console.log('☁️ Google Drive Sync: Respaldo enviado con éxito.');
             localStorage.setItem(userKey('recim_last_json_sync'), now.toString());
             return true;
         } catch (err) {
-            console.error('Google Drive Sync Push Error:', err);
+            console.warn('Google Drive Sync Push Error:', err);
             return true;
         }
     }
@@ -544,11 +703,14 @@ async function syncPushGDriveExcel(force = false) {
                 base64Content: fileInfo.base64Content
             });
             try {
-                await fetch(scriptUrl, {
+                const res = await fetch(scriptUrl, {
                     method: 'POST',
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                     body: bodyPayload
                 });
+                if (res && typeof res.text === 'function') {
+                    await res.text().catch(() => '');
+                }
             } catch (corsErr) {
                 await fetch(scriptUrl, {
                     method: 'POST',
@@ -642,15 +804,20 @@ async function sendGDriveWelcomeDoc() {
             content: '¡Bienvenido a Reciminsaap!\n\nTu carpeta de Google Drive ha sido vinculada correctamente.\nAquí se guardarán tus copias de seguridad de datos (.json) y tus reportes de Excel (.xlsx) automáticamente.\n\nFecha de vinculación: ' + new Date().toLocaleString()
         });
         try {
-            await fetch(scriptUrl, {
+            const welcomeRes = await fetch(scriptUrl, {
                 method: 'POST',
+                keepalive: true,
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                 body: bodyPayload
             });
+            if (welcomeRes && typeof welcomeRes.text === 'function') {
+                await welcomeRes.text().catch(() => '');
+            }
         } catch (corsErr) {
             await fetch(scriptUrl, {
                 method: 'POST',
                 mode: 'no-cors',
+                keepalive: true,
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                 body: bodyPayload
             }).catch(() => {});
@@ -662,6 +829,9 @@ async function sendGDriveWelcomeDoc() {
     }
 }
 
+    let _activePullPromise = null;
+    let _activePullDbId = null;
+
     /**
      * Pull data from Supabase (Relational Tables + user_data fallback) and update localStorage.
      */
@@ -672,6 +842,12 @@ async function sendGDriveWelcomeDoc() {
         }
         if (!dbId) return;
 
+        if (_activePullPromise && _activePullDbId === dbId) {
+            return _activePullPromise;
+        }
+
+        _activePullDbId = dbId;
+        _activePullPromise = (async () => {
         isSyncPulling = true;
         try {
             let changed = false;
@@ -713,56 +889,148 @@ async function sendGDriveWelcomeDoc() {
 
             const relationalFound = new Set();
 
-            // 1. Descargar y fusionar filas relacionales por entidad (respetando permisos)
-            for (const ent of entityMap) {
-                if (ent.pattern === 'recim_ingresos' && !canAccessIngresos) continue;
-                if (ent.pattern === 'recim_egresos' && !canAccessEgresos) continue;
+            // 1. Descargar y fusionar filas relacionales solo si las tablas están habilitadas en Supabase
+            if (relationalSyncAvailable) {
+                for (const ent of entityMap) {
+                    if (!relationalSyncAvailable) break;
+                    if (ent.pattern === 'recim_ingresos' && !canAccessIngresos) continue;
+                    if (ent.pattern === 'recim_egresos' && !canAccessEgresos) continue;
 
-                try {
-                    let query = supabaseClient.from(ent.table).select('id, type, data, is_deleted').eq('db_id', dbId);
-                    if (ent.type) {
-                        query = query.eq('type', ent.type);
-                    }
-                    const { data: rows, error } = await query;
-                    if (!error && Array.isArray(rows) && rows.length > 0) {
-                        relationalFound.add(ent.pattern);
-                        const remoteItems = rows.filter(r => !r.is_deleted).map(r => r.data);
-                        const localRaw = localStorage.getItem(userKey(ent.pattern));
-                        const localItems = localRaw ? JSON.parse(localRaw) : [];
-
-                        const merged = mergeItemsById(localItems, remoteItems);
-                        const mergedStr = JSON.stringify(merged);
-                        if (localRaw !== mergedStr) {
-                            localStorage.setItem(userKey(ent.pattern), mergedStr);
-                            changed = true;
-                            console.log(`☁️ Cloud Relational Pull: Fusionados ${merged.length} items en ${ent.label}`);
+                    try {
+                        let query = supabaseClient.from(ent.table).select('id, type, data, is_deleted').eq('db_id', dbId);
+                        if (ent.type) {
+                            query = query.eq('type', ent.type);
                         }
+                        const { data: rows, error: relError, status: relStatus } = await query;
+                        if (relError) {
+                            if (isRelationalTableMissingError(relError, relStatus)) {
+                                disableRelationalSync();
+                                break;
+                            }
+                            console.warn(`⚠️ Error descargando tabla relacional ${ent.table}:`, formatSyncError(relError));
+                        } else if (Array.isArray(rows) && rows.length > 0) {
+                            relationalFound.add(ent.pattern);
+                            const remoteItems = rows.filter(r => !r.is_deleted).map(r => r.data);
+                            const localRaw = localStorage.getItem(userKey(ent.pattern));
+                            const localItems = localRaw ? JSON.parse(localRaw) : [];
+
+                            const merged = mergeItemsById(localItems, remoteItems);
+                            const mergedStr = JSON.stringify(merged);
+                            if (localRaw !== mergedStr) {
+                                localStorage.setItem(userKey(ent.pattern), mergedStr);
+                                changed = true;
+                                console.log(`☁️ Cloud Relational Pull: Fusionados ${merged.length} items en ${ent.label}`);
+                            }
+                        }
+                    } catch (e) {
+                        console.warn(`⚠️ Error descargando tabla relacional ${ent.table}:`, formatSyncError(e));
                     }
-                } catch (e) {
-                    console.warn(`⚠️ Error descargando tabla relacional ${ent.table}:`, e);
                 }
             }
 
-            // 2. Respaldo / fallback para llaves no relacionales o vacías en relacional
-            const { data, error } = await supabaseClient
-                .from('user_data')
-                .select('data')
-                .eq('id', dbId)
-                .maybeSingle();
+            // 2. Respaldo / fallback para llaves no relacionales o vacías en relacional (y settings personal en paralelo)
+            const accountId = getActiveAccountId();
+            const [workspaceRes, personalRes] = await Promise.all([
+                supabaseClient
+                    .from('user_data')
+                    .select('data')
+                    .eq('id', dbId)
+                    .maybeSingle(),
+                accountId
+                    ? Promise.resolve(
+                        supabaseClient
+                            .from('user_data')
+                            .select('data')
+                            .eq('id', `settings_${accountId}`)
+                            .maybeSingle()
+                      ).catch(() => ({ data: null, error: null }))
+                    : Promise.resolve({ data: null, error: null })
+            ]);
+            const { data, error } = workspaceRes;
 
-            if (!error && data && data.data) {
-                const remoteData = data.data;
+            let settingsOrBrandChanged = false;
+            let remoteWorkspaceData = (!error && data && data.data && typeof data.data === 'object') ? data.data : null;
+
+            if (remoteWorkspaceData) {
                 WATCHED_KEYS.forEach(k => {
                     if (relationalFound.has(k.pattern)) return; // ya procesado con datos relacionales
                     if (k.pattern === 'recim_ingresos' && !canAccessIngresos) return;
                     if (k.pattern === 'recim_egresos' && !canAccessEgresos) return;
 
-                    const remoteVal = remoteData[k.pattern];
+                    const remoteVal = remoteWorkspaceData[k.pattern];
                     const localVal = localStorage.getItem(userKey(k.pattern));
                     if (remoteVal !== undefined && remoteVal !== null) {
                         // Protect valid local string setting (e.g. Google Drive folder URL) from being wiped by corrupted '[]' remote value
                         if ((remoteVal === '[]' || (Array.isArray(remoteVal) && remoteVal.length === 0)) && k.pattern === 'recim_gdrive_folder') {
                             if (localVal && localVal !== '[]') return;
+                        }
+
+                        if (k.pattern === 'recim_company_shared_settings' || k.pattern === 'recim_settings') {
+                            let parsedRemote = remoteVal;
+                            if (typeof remoteVal === 'string') {
+                                try { parsedRemote = JSON.parse(remoteVal); } catch (_) { parsedRemote = {}; }
+                            }
+                            let parsedLocal = {};
+                            if (localVal) {
+                                try { parsedLocal = JSON.parse(localVal); } catch (_) { parsedLocal = {}; }
+                            }
+                            const isCompanyScope = String(dbId).startsWith('family_');
+                            const isAdminUser = (typeof isCurrentUserAdminOrFounder === 'function') ? isCurrentUserAdminOrFounder() : true;
+                            let mergedObj;
+
+                            if (isCompanyScope && k.pattern === 'recim_company_shared_settings') {
+                                // En una empresa, los datos corporativos de la nube son la fuente oficial para TODOS los usuarios
+                                mergedObj = (!isAdminUser)
+                                    ? { ...parsedLocal, ...parsedRemote }
+                                    : mergeSettingsObjects(parsedRemote, parsedLocal, false);
+                            } else if (isCompanyScope && k.pattern === 'recim_settings') {
+                                // Conservar preferencias personales de UI del usuario (tema/idioma/modo oscuro) y aplicar marca de empresa
+                                mergedObj = mergeSettingsObjects(parsedRemote, parsedLocal, false);
+                                UI_PREF_FIELDS.forEach(pf => {
+                                    if (parsedLocal[pf] !== undefined && parsedLocal[pf] !== '') {
+                                        mergedObj[pf] = parsedLocal[pf];
+                                    }
+                                });
+                            } else {
+                                mergedObj = mergeSettingsObjects(parsedRemote, parsedLocal, false);
+                            }
+
+                            const mergedObjStr = JSON.stringify(mergedObj);
+                            if (localVal !== mergedObjStr) {
+                                localStorage.setItem(userKey(k.pattern), mergedObjStr);
+                                changed = true;
+                                settingsOrBrandChanged = true;
+                                console.log(`☁️ Cloud Fallback Pull: Recuperados datos de ${k.pattern} desde user_data`);
+                            }
+
+                            // Replicar siempre la identidad corporativa oficial en recim_settings local de cada miembro de la empresa
+                            if (isCompanyScope && k.pattern === 'recim_company_shared_settings' && mergedObj && typeof mergedObj === 'object') {
+                                try {
+                                    const sKey = userKey('recim_settings');
+                                    const curS = JSON.parse(localStorage.getItem(sKey) || '{}');
+                                    let sMutated = false;
+                                    ['companyName', 'companyRNC', 'companyPhone', 'companyEmail', 'companyAddress', 'companyLogo', 'companySlogan'].forEach(bf => {
+                                        if (Object.prototype.hasOwnProperty.call(mergedObj, bf) && curS[bf] !== mergedObj[bf]) {
+                                            curS[bf] = mergedObj[bf];
+                                            sMutated = true;
+                                        }
+                                    });
+                                    if (mergedObj.companyPhone !== undefined && curS.userPhone !== mergedObj.companyPhone) {
+                                        curS.userPhone = mergedObj.companyPhone;
+                                        sMutated = true;
+                                    }
+                                    if (mergedObj.companyEmail !== undefined && curS.userEmail !== mergedObj.companyEmail) {
+                                        curS.userEmail = mergedObj.companyEmail;
+                                        sMutated = true;
+                                    }
+                                    if (sMutated) {
+                                        localStorage.setItem(sKey, JSON.stringify(curS));
+                                        changed = true;
+                                        settingsOrBrandChanged = true;
+                                    }
+                                } catch (_) {}
+                            }
+                            return;
                         }
 
                         let remoteItems = null;
@@ -801,9 +1069,29 @@ async function sendGDriveWelcomeDoc() {
                 });
             }
 
+            // 3. Hidratar respaldo personal de configuración/empresa (settings_${accountId}) para sobrevivir reinstalaciones y nuevos localhost
+            if (accountId) {
+                const personalPulled = await syncPullPersonalSettings(accountId, remoteWorkspaceData, dbId, personalRes);
+                if (personalPulled) {
+                    changed = true;
+                    settingsOrBrandChanged = true;
+                }
+            }
+
+            initialPulledDbs.add(dbId);
+
+            if (settingsOrBrandChanged) {
+                applyHydratedSettingsToUI();
+            }
+
             if (changed) {
                 console.log('☁️ Cloud Sync Pull: Cambios relacionales aplicados, renderizando...');
-                try { rerenderCurrentPage(); } catch (_) { }
+                // Evitar destruir el foco si el usuario está escribiendo activamente dentro de un input en Ajustes
+                const activeEl = document.activeElement;
+                const isTypingInSettings = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && activeEl.closest && activeEl.closest('#page-ajustes');
+                if (!isTypingInSettings) {
+                    try { rerenderCurrentPage(); } catch (_) { }
+                }
             } else {
                 console.log('☁️ Cloud Sync Pull: Local sincronizado con nube (sin cambios)');
             }
@@ -812,7 +1100,11 @@ async function sendGDriveWelcomeDoc() {
             console.error('Supabase Pull Error:', errStr);
         } finally {
             isSyncPulling = false;
+            _activePullPromise = null;
+            _activePullDbId = null;
         }
+        })();
+        return _activePullPromise;
     }
 
     // Debounce timer for pushing data
@@ -835,6 +1127,200 @@ async function sendGDriveWelcomeDoc() {
     async function forceSync() {
         if (syncPushTimeout) clearTimeout(syncPushTimeout);
         return await syncPushData(true);
+    }
+
+    /**
+     * Push Registro de Empresa & user preferences directly to Supabase:
+     * 1) Active workspace `user_data.id = dbId` (safe merged upsert of recim_company_shared_settings + recim_settings)
+     * 2) Personal mirror `user_data.id = settings_${accountId}` (survives reinstalls, new localhost ports, company switches)
+     */
+    async function syncPushCompanySettings(force = true) {
+        if (!isSupabaseActive || !supabaseClient) {
+            return { ok: false, error: 'Sin conexión con Supabase' };
+        }
+        const dbId = getSyncDbId();
+        const accountId = getActiveAccountId();
+        if (!dbId && !accountId) {
+            return { ok: false, error: 'Sesión no activa' };
+        }
+
+        lastPushTime = Date.now();
+        const nowIso = new Date().toISOString();
+
+        let localSettings = {};
+        let localShared = {};
+        try {
+            localSettings = JSON.parse(localStorage.getItem(userKey('recim_settings')) || '{}');
+        } catch (_) {}
+        try {
+            localShared = JSON.parse(localStorage.getItem(userKey('recim_company_shared_settings')) || '{}');
+        } catch (_) {}
+
+        // Combinar los campos más recientes entre recim_settings y recim_company_shared_settings
+        const unifiedBranding = mergeSettingsObjects(localSettings, localShared, true);
+        unifiedBranding._updatedAt = localShared._updatedAt || localSettings._updatedAt || nowIso;
+
+        // Mantener copia coherente en localSettings (incluyendo preferencias UI)
+        const settingsPayload = {
+            ...localSettings,
+            ...UI_PREF_FIELDS.reduce((acc, f) => {
+                if (localSettings[f] !== undefined) acc[f] = localSettings[f];
+                return acc;
+            }, {}),
+            ...COMPANY_BRAND_FIELDS.reduce((acc, f) => {
+                if (unifiedBranding[f] !== undefined) acc[f] = unifiedBranding[f];
+                return acc;
+            }, {}),
+            _updatedAt: unifiedBranding._updatedAt
+        };
+        if (unifiedBranding._explicitResetAt) {
+            settingsPayload._explicitResetAt = unifiedBranding._explicitResetAt;
+        }
+
+        try {
+            const isCompanyScope = dbId && String(dbId).startsWith('family_');
+            const isAdminUser = (typeof isCurrentUserAdminOrFounder === 'function') ? isCurrentUserAdminOrFounder() : true;
+
+            // 1. Guardar en el espacio activo (family_${code} o accountId) SIN tocar los demás datos.
+            // Si el usuario es colaborador no-admin dentro de una empresa, NO sobrescribe los datos corporativos compartidos.
+            if (dbId && (!isCompanyScope || isAdminUser)) {
+                let remoteRowData = {};
+                const { data: existingRow } = await supabaseClient
+                    .from('user_data')
+                    .select('data')
+                    .eq('id', dbId)
+                    .maybeSingle();
+                if (existingRow && existingRow.data && typeof existingRow.data === 'object') {
+                    remoteRowData = existingRow.data;
+                }
+
+                const mergedShared = mergeSettingsObjects(remoteRowData.recim_company_shared_settings || {}, unifiedBranding, true);
+                const mergedSettings = mergeSettingsObjects(remoteRowData.recim_settings || {}, settingsPayload, true);
+
+                const updatedWorkspace = {
+                    ...remoteRowData,
+                    recim_company_shared_settings: mergedShared,
+                    recim_settings: mergedSettings
+                };
+
+                const { error: wsErr } = await supabaseClient
+                    .from('user_data')
+                    .upsert({
+                        id: dbId,
+                        data: updatedWorkspace,
+                        updated_at: nowIso
+                    });
+                if (wsErr) throw wsErr;
+            }
+
+            // 2. Espejo personal en settings_${accountId} (para recuperar siempre en instalaciones limpias / localhost nuevos)
+            if (accountId) {
+                let existingPersonal = {};
+                try {
+                    const { data: pRow } = await supabaseClient
+                        .from('user_data')
+                        .select('data')
+                        .eq('id', `settings_${accountId}`)
+                        .maybeSingle();
+                    if (pRow && pRow.data && typeof pRow.data === 'object') {
+                        existingPersonal = pRow.data;
+                    }
+                } catch (_) {}
+
+                const mergedPersonal = mergeSettingsObjects(existingPersonal, settingsPayload, true);
+                const { error: pErr } = await supabaseClient
+                    .from('user_data')
+                    .upsert({
+                        id: `settings_${accountId}`,
+                        data: mergedPersonal,
+                        updated_at: nowIso
+                    });
+                if (pErr) console.warn('⚠️ Aviso guardando espejo personal settings_:', formatSyncError(pErr));
+            }
+
+            console.log(`☁️ Registro de Empresa y Ajustes guardados en Supabase (${dbId || accountId})`);
+            return { ok: true };
+        } catch (err) {
+            const msg = formatSyncError(err);
+            console.error('❌ Error guardando Registro de Empresa en Supabase:', msg);
+            return { ok: false, error: msg };
+        }
+    }
+
+    /**
+     * Pull personal settings mirror (`settings_${accountId}`) and merge any missing
+     * branding or UI preferences into localStorage.
+     */
+    async function syncPullPersonalSettings(accountId, remoteWorkspaceData = null, dbId = null, preloadedRes = null) {
+        if (!isSupabaseActive || !supabaseClient || !accountId) return false;
+        try {
+            const { data, error } = preloadedRes || await supabaseClient
+                .from('user_data')
+                .select('data')
+                .eq('id', `settings_${accountId}`)
+                .maybeSingle();
+            if (error || !data || !data.data || typeof data.data !== 'object') return false;
+
+            const personal = data.data;
+            let didChange = false;
+
+            const settingsKey = userKey('recim_settings');
+            const sharedKey = userKey('recim_company_shared_settings');
+            let localSettings = {};
+            let localShared = {};
+            try { localSettings = JSON.parse(localStorage.getItem(settingsKey) || '{}'); } catch (_) {}
+            try { localShared = JSON.parse(localStorage.getItem(sharedKey) || '{}'); } catch (_) {}
+
+            const isCompanyScope = Boolean(dbId && String(dbId).startsWith('family_'));
+            const isAdminUser = (typeof isCurrentUserAdminOrFounder === 'function') ? isCurrentUserAdminOrFounder() : true;
+            const wsShared = (remoteWorkspaceData && remoteWorkspaceData.recim_company_shared_settings) || localShared || {};
+            const wsResetTs = _parseTsMs(wsShared, '_explicitResetAt');
+            const personalTs = Math.max(_parseTsMs(personal, '_updatedAt'), _parseTsMs(personal, 'updatedAt'));
+
+            const nextSettings = { ...localSettings };
+            UI_PREF_FIELDS.forEach(f => {
+                if (personal[f] !== undefined && personal[f] !== '' && (nextSettings[f] === undefined || nextSettings[f] === '')) {
+                    nextSettings[f] = personal[f];
+                    didChange = true;
+                }
+            });
+
+            // Dentro de una empresa, un colaborador NUNCA debe pisar los datos corporativos con su espejo personal;
+            // el fallback personal solo aplica fuera de empresa o para el admin cuando el espacio corporativo aún no tiene esos campos.
+            const nextShared = { ...localShared };
+            const allowBrandFallback = (!isCompanyScope || isAdminUser) && !(wsResetTs > personalTs && wsResetTs > 1700000000000);
+            if (allowBrandFallback) {
+                COMPANY_BRAND_FIELDS.forEach(f => {
+                    const pVal = personal[f];
+                    const pHas = pVal !== undefined && pVal !== null && String(pVal).trim() !== '';
+                    if (!pHas) return;
+
+                    const targetField = (f === 'userPhone') ? 'companyPhone' : ((f === 'userEmail') ? 'companyEmail' : f);
+                    const curSharedVal = nextShared[targetField];
+                    const curSettingVal = nextSettings[targetField];
+                    if (!curSharedVal || String(curSharedVal).trim() === '') {
+                        nextShared[targetField] = pVal;
+                        didChange = true;
+                    }
+                    if (!curSettingVal || String(curSettingVal).trim() === '') {
+                        nextSettings[targetField] = pVal;
+                        didChange = true;
+                    }
+                });
+            }
+
+            if (didChange) {
+                localStorage.setItem(settingsKey, JSON.stringify(nextSettings));
+                if (allowBrandFallback) {
+                    localStorage.setItem(sharedKey, JSON.stringify(nextShared));
+                }
+                console.log('☁️ Supabase: Recuperado respaldo personal de Empresa/Ajustes.');
+            }
+            return didChange;
+        } catch (err) {
+            console.warn('Error cargando settings personales:', formatSyncError(err));
+            return false;
+        }
     }
 
     /**
@@ -874,6 +1360,9 @@ async function sendGDriveWelcomeDoc() {
     /**
      * Pull Google Drive settings from Supabase user_data table under gdrive_${accountId} and update localStorage.
      */
+    let _activeGDrivePullPromise = null;
+    let _activeGDrivePullAccId = null;
+
     async function syncPullGDriveSettings(accountId) {
         if (!isSupabaseActive || !supabaseClient) return false;
         if (!accountId) {
@@ -884,6 +1373,11 @@ async function sendGDriveWelcomeDoc() {
         }
         if (!accountId) return false;
 
+        if (_activeGDrivePullPromise && _activeGDrivePullAccId === accountId) {
+            return _activeGDrivePullPromise;
+        }
+        _activeGDrivePullAccId = accountId;
+        _activeGDrivePullPromise = (async () => {
         try {
             const { data, error } = await supabaseClient
                 .from('user_data')
@@ -933,8 +1427,13 @@ async function sendGDriveWelcomeDoc() {
             }
         } catch (err) {
             console.error('Error syncing Google Drive settings (pull):', err);
+        } finally {
+            _activeGDrivePullPromise = null;
+            _activeGDrivePullAccId = null;
         }
         return false;
+        })();
+        return _activeGDrivePullPromise;
     }
 
     /**
@@ -1012,6 +1511,8 @@ async function sendGDriveWelcomeDoc() {
     window.syncPushData = syncPushData;
     window.syncPullData = syncPullData;
     window.forceSync = forceSync;
+    window.syncPushCompanySettings = syncPushCompanySettings;
+    window.syncPullPersonalSettings = syncPullPersonalSettings;
     window.syncPushGDrive = syncPushGDrive;
     window.syncPullGDriveData = syncPullGDriveData;
     window.syncPushGDriveExcel = syncPushGDriveExcel;
@@ -1087,19 +1588,24 @@ async function sendGDriveWelcomeDoc() {
             // Give it a moment to ensure isSupabaseActive is set
             setTimeout(() => {
                 if (isSupabaseActive) {
-                    syncPullData(dbId);
+                    if (!initialPulledDbs.has(dbId) && !_activePullPromise) {
+                        syncPullData(dbId);
+                    }
                     
                     // Comprobar si hay respaldo de Google Drive pendiente según la frecuencia
                     setTimeout(() => {
                         try { checkAndRunScheduledGDriveBackup(); } catch (_) {}
                     }, 3000);
                     
-                    // Activar escuchadores de Supabase Realtime para tablas relacionales y user_data
-                    const tablesToListen = ['invoices', 'finances', 'clients', 'materials', 'collaborators', 'user_data'];
+                    // Activar escuchadores de Supabase Realtime para user_data (y tablas relacionales solo si están habilitadas)
+                    const tablesToListen = relationalSyncAvailable
+                        ? ['invoices', 'finances', 'clients', 'materials', 'collaborators', 'user_data']
+                        : ['user_data'];
                     tablesToListen.forEach(tableName => {
+                        const filterCol = tableName === 'user_data' ? 'id' : 'db_id';
                         supabaseClient.channel(`realtime:${tableName}:${dbId}`)
-                            .on('postgres_changes', { event: '*', schema: 'public', table: tableName, filter: `db_id=eq.${dbId}` }, payload => {
-                                console.log(`🔄 Cambio detectado en tabla relacional ${tableName}:`, payload);
+                            .on('postgres_changes', { event: '*', schema: 'public', table: tableName, filter: `${filterCol}=eq.${dbId}` }, payload => {
+                                console.log(`🔄 Cambio detectado en ${tableName}:`, payload);
                                 if (Date.now() - lastPushTime < 3500) {
                                     console.log('⏭️ Ignorando cambio realtime porque fue originado por nosotros hace poco.');
                                     return;

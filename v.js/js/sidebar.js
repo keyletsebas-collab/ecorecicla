@@ -26,10 +26,19 @@ function closeSidebarIfMobile() {
     if (isMobile()) {
         const sidebar = document.getElementById('sidebar');
         const overlay = document.getElementById('sidebar-overlay');
-        sidebar.classList.remove('open');
-        overlay.classList.remove('active');
+        if (sidebar) sidebar.classList.remove('open');
+        if (overlay) overlay.classList.remove('active');
     }
 }
+
+window.addEventListener('resize', () => {
+    if (window.innerWidth <= 768) {
+        const sidebar = document.getElementById('sidebar');
+        const overlay = document.getElementById('sidebar-overlay');
+        if (sidebar) sidebar.classList.remove('open');
+        if (overlay) overlay.classList.remove('active');
+    }
+});
 
 function toggleSidebarDropdown(id) {
     const dropdown = document.getElementById(`sidebar-dropdown-${id}`);

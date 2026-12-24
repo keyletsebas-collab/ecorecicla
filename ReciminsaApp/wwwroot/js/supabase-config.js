@@ -24,16 +24,30 @@ const geminiApiKey = localStorage.getItem('recim_gemini_key') || DEFAULT_GEMINI_
 let supabaseClient = null;
 let isSupabaseActive = false;
 
+function recimSafeSupabaseFetch(input, init) {
+    const opts = init ? { ...init } : {};
+    const method = String(opts.method || 'GET').toUpperCase();
+    const hasSmallBody = !opts.body || (typeof opts.body === 'string' && opts.body.length < 60000);
+    if (opts.keepalive === undefined && hasSmallBody && (method === 'GET' || method === 'PATCH' || method === 'POST')) {
+        opts.keepalive = true;
+    }
+    return fetch(input, opts);
+}
+
 try {
     if (typeof supabase !== 'undefined' && typeof supabase.createClient === 'function') {
-        supabaseClient = supabase.createClient(supabaseUrl, supabaseKey);
+        supabaseClient = supabase.createClient(supabaseUrl, supabaseKey, {
+            global: { fetch: recimSafeSupabaseFetch }
+        });
         isSupabaseActive = true;
         console.log("🚀 SupabaseClient inicializado correctamente.");
     } else {
         console.warn("⚠️ SDK de Supabase no cargado aún. Se esperará la carga de la biblioteca.");
         window.addEventListener('DOMContentLoaded', () => {
             if (typeof supabase !== 'undefined' && typeof supabase.createClient === 'function') {
-                supabaseClient = supabase.createClient(supabaseUrl, supabaseKey);
+                supabaseClient = supabase.createClient(supabaseUrl, supabaseKey, {
+                    global: { fetch: recimSafeSupabaseFetch }
+                });
                 isSupabaseActive = true;
                 console.log("🚀 SupabaseClient inicializado en DOMContentLoaded.");
             }

@@ -57,38 +57,38 @@ function renderClientesPage(container) {
 
     <div class="finance-grid">
       <!-- Form -->
-      <div class="card card--elevated">
+      <div class="card card--elevated" style="min-width:0; max-width:100%; box-sizing:border-box;">
         <h3 class="section-title" style="margin-bottom:16px;"><span>➕ Nuevo Registro</span></h3>
-        <div style="display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;flex-direction:column;gap:14px;min-width:0;width:100%;">
           
-          <div class="form-group">
+          <div class="form-group" style="min-width:0;width:100%;">
             <label class="form-label">Tipo de Registro</label>
-            <select id="cli-type" class="form-input" onchange="handleClientTypeChange(this.value)" style="background-color: var(--clr-surface-3); font-weight: 500;">
+            <select id="cli-type" class="form-select" onchange="handleClientTypeChange(this.value)" style="background-color: var(--clr-surface-3); font-weight: 500; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; -webkit-appearance: none; appearance: none;">
               <option value="local">👤 Persona (Local)</option>
               <option value="empresa">🏢 Empresa (Crédito Fiscal)</option>
             </select>
           </div>
 
-          <div class="form-group">
+          <div class="form-group" style="min-width:0;width:100%;">
             <label class="form-label" id="lbl-cli-name">Nombre / Razón Social <span style="color:#ef4444;">*</span></label>
-            <div style="display:flex; gap: 8px;">
-              <input id="cli-name" type="text" class="form-input" placeholder="Nombre completo o Razón Social" style="flex:1;" onkeydown="if(event.key==='Enter'){event.preventDefault();autoFillClientByNameDGII();}" />
-              <button class="btn-secondary" onclick="autoFillClientByNameDGII()" style="margin:0; padding: 0 15px;" title="Buscar RNC en DGII por Nombre" type="button">🔍</button>
+            <div style="display:flex; align-items:stretch; gap:8px; width:100%; min-width:0;">
+              <input id="cli-name" type="text" class="form-input" placeholder="Nombre completo o Razón Social" style="flex:1 1 0%; min-width:0; width:auto;" onkeydown="if(event.key==='Enter'){event.preventDefault();autoFillClientByNameDGII();}" />
+              <button class="btn-secondary" onclick="autoFillClientByNameDGII()" style="margin:0; padding: 0 14px; flex:0 0 auto; flex-shrink:0; min-width:44px; justify-content:center;" title="Buscar RNC en DGII por Nombre" type="button">🔍</button>
             </div>
           </div>
 
-          <div class="form-group">
+          <div class="form-group" style="min-width:0;width:100%;">
             <label class="form-label" id="lbl-cli-nit">RNC o Cédula</label>
-            <div style="display:flex; gap: 8px;">
-              <input id="cli-nit" type="text" class="form-input" placeholder="Ej: RNC o Cédula" style="flex:1;" onkeydown="if(event.key==='Enter'){event.preventDefault();autoFillClientDGII();}" />
-              <button class="btn-secondary" onclick="autoFillClientDGII()" style="margin:0; padding: 0 15px;" title="Buscar en DGII" type="button">🔍</button>
+            <div style="display:flex; align-items:stretch; gap:8px; width:100%; min-width:0;">
+              <input id="cli-nit" type="text" class="form-input" placeholder="Ej: RNC o Cédula" style="flex:1 1 0%; min-width:0; width:auto;" onkeydown="if(event.key==='Enter'){event.preventDefault();autoFillClientDGII();}" />
+              <button class="btn-secondary" onclick="autoFillClientDGII()" style="margin:0; padding: 0 14px; flex:0 0 auto; flex-shrink:0; min-width:44px; justify-content:center;" title="Buscar en DGII" type="button">🔍</button>
             </div>
           </div>
 
           <!-- Secuencia NCF Asignada -->
-          <div class="form-group">
+          <div class="form-group" style="min-width:0;width:100%;">
             <label class="form-label">Secuencia NCF Predeterminada</label>
-            <select id="cli-default-ncf" class="form-select" style="background-color: var(--clr-surface-3);">
+            <select id="cli-default-ncf" class="form-select" style="background-color: var(--clr-surface-3); width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; -webkit-appearance: none; appearance: none;">
               <option value="">-- Sin secuencia predeterminada --</option>
               <option value="B01">B01 - Factura de Crédito Fiscal</option>
               <option value="B02">B02 - Factura de Consumo</option>
@@ -105,12 +105,12 @@ function renderClientesPage(container) {
             <label for="cli-rst" style="font-size: 0.85rem; color: var(--clr-text-secondary); cursor: pointer; text-align: center; font-weight: 500;">Acogido al RST (Régimen Simplificado)</label>
           </div>
 
-          <div class="form-group">
+          <div class="form-group" style="min-width:0;width:100%;">
             <label class="form-label">${t('hist.address')}</label>
             <input id="cli-address" type="text" class="form-input" placeholder="Dirección física o Email" />
           </div>
 
-          <div class="form-group">
+          <div class="form-group" style="min-width:0;width:100%;">
             <label class="form-label">${t('hist.contact')}</label>
             <input id="cli-contact" type="text" class="form-input" placeholder="Teléfono o persona de contacto" />
           </div>
@@ -122,8 +122,8 @@ function renderClientesPage(container) {
       </div>
 
       <!-- Lists -->
-      <div>
-        <div class="card card--elevated" style="margin-bottom:16px;">
+      <div style="min-width:0; max-width:100%;">
+        <div class="card card--elevated" style="margin-bottom:16px; min-width:0; max-width:100%; box-sizing:border-box;">
           <h3 class="section-title" style="margin-bottom:12px;font-size:1rem;">
             Registros Guardados
             <span class="badge badge--green" style="margin-left:8px;">${allClients.length}</span>
@@ -161,8 +161,8 @@ function renderClientsList(clients) {
   return clients.map(c => {
     const isEmp = c.type === 'empresa';
     return `
-    <div class="material-item" id="cli-row-${c.id}" style="gap:10px;flex-wrap:wrap; align-items: flex-start; padding: 15px;">
-      <div style="flex:1;">
+    <div class="material-item" id="cli-row-${c.id}" style="gap:10px;flex-wrap:wrap; align-items: flex-start; padding: 15px; max-width:100%; min-width:0; box-sizing:border-box;">
+      <div style="flex:1 1 200px; min-width:0; word-break:break-word;">
         <div style="font-weight: 600; font-size: 1rem; color: var(--clr-text); display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
           <span>${c.name}</span>
           ${isEmp 
@@ -177,7 +177,7 @@ function renderClientsList(clients) {
         </div>
         ${c.address ? `<div style="font-size: 0.8rem; color: var(--clr-text-muted); margin-top: 2px;"><b>Dir:</b> ${c.address}</div>` : ''}
       </div>
-      <div style="display:flex;gap:6px;">
+      <div style="display:flex;gap:6px;flex-shrink:0;">
         <button class="btn-secondary" style="padding:5px 10px;font-size:0.8rem;"
                 onclick="showEditClientRow('${c.id}', '${c.name.replace(/'/g, "\\'")}', '${(c.nit || '').replace(/'/g, "\\'")}', '${(c.address || '').replace(/'/g, "\\'")}', '${(c.contact || '').replace(/'/g, "\\'")}', '${c.type || 'local'}', ${c.isRst || false}, '${c.defaultNcf || ''}')">
           ✏️
@@ -195,29 +195,30 @@ function renderClientsList(clients) {
 function showEditClientRow(id, currentName, currentNit, currentAddress, currentContact, currentType = 'local', isRst = false, currentDefaultNcf = '') {
   const row = document.getElementById(`cli-row-${id}`);
   if (!row) return;
+  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
   row.innerHTML = `
-    <div style="width: 100%; display: flex; flex-direction: column; gap: 8px;">
-      <div class="form-group" style="margin-bottom:0;">
-        <select id="edit-cli-type-${id}" class="form-input" onchange="document.getElementById('edit-cli-rst-container-${id}').style.display = (this.value === 'empresa' ? 'flex' : 'none')" style="background-color: var(--clr-surface-3); font-weight: 500;">
+    <div style="width: 100%; min-width:0; display: flex; flex-direction: column; gap: 8px;">
+      <div class="form-group" style="margin-bottom:0; min-width:0; width:100%;">
+        <select id="edit-cli-type-${id}" class="form-select" onchange="document.getElementById('edit-cli-rst-container-${id}').style.display = (this.value === 'empresa' ? 'flex' : 'none')" style="background-color: var(--clr-surface-3); font-weight: 500; width:100%; max-width:100%; min-width:0; box-sizing:border-box; -webkit-appearance:none; appearance:none;">
           <option value="local" ${currentType === 'local' ? 'selected' : ''}>👤 Persona (Local)</option>
           <option value="empresa" ${currentType === 'empresa' ? 'selected' : ''}>🏢 Empresa (Crédito Fiscal)</option>
         </select>
       </div>
 
-      <div style="display:flex; gap: 8px;">
-        <input id="edit-cli-name-${id}" type="text" class="form-input" value="${currentName}" placeholder="Nombre / Razón Social" style="flex:1;" />
-        <button class="btn-secondary" onclick="autoFillEditClientByNameDGII('${id}')" style="margin:0; padding: 0 15px;" title="Buscar RNC por Nombre en DGII" type="button">🔍</button>
+      <div style="display:flex; align-items:stretch; gap:8px; width:100%; min-width:0;">
+        <input id="edit-cli-name-${id}" type="text" class="form-input" value="${esc(currentName)}" placeholder="Nombre / Razón Social" style="flex:1 1 0%; min-width:0; width:auto;" />
+        <button class="btn-secondary" onclick="autoFillEditClientByNameDGII('${id}')" style="margin:0; padding: 0 14px; flex:0 0 auto; flex-shrink:0; min-width:44px; justify-content:center;" title="Buscar RNC por Nombre en DGII" type="button">🔍</button>
       </div>
       
-      <div style="display:flex; gap: 8px;">
-        <input id="edit-cli-nit-${id}" type="text" class="form-input" value="${currentNit}" placeholder="RNC / Cédula" style="flex:1;" />
-        <button class="btn-secondary" onclick="autoFillEditClientDGII('${id}')" style="margin:0; padding: 0 15px;" title="Buscar en DGII por RNC" type="button">🔍</button>
+      <div style="display:flex; align-items:stretch; gap:8px; width:100%; min-width:0;">
+        <input id="edit-cli-nit-${id}" type="text" class="form-input" value="${esc(currentNit)}" placeholder="RNC / Cédula" style="flex:1 1 0%; min-width:0; width:auto;" />
+        <button class="btn-secondary" onclick="autoFillEditClientDGII('${id}')" style="margin:0; padding: 0 14px; flex:0 0 auto; flex-shrink:0; min-width:44px; justify-content:center;" title="Buscar en DGII por RNC" type="button">🔍</button>
       </div>
 
-      <div class="form-group" style="margin-bottom:0;">
+      <div class="form-group" style="margin-bottom:0; min-width:0; width:100%;">
         <label class="form-label" style="font-size:0.78rem;">Secuencia NCF Predeterminada</label>
-        <select id="edit-cli-default-ncf-${id}" class="form-select" style="background-color: var(--clr-surface-3); font-size:0.85rem;">
+        <select id="edit-cli-default-ncf-${id}" class="form-select" style="background-color: var(--clr-surface-3); font-size:0.85rem; width:100%; max-width:100%; min-width:0; box-sizing:border-box; -webkit-appearance:none; appearance:none;">
           <option value="" ${!currentDefaultNcf ? 'selected' : ''}>-- Sin secuencia predeterminada --</option>
           <option value="B01" ${currentDefaultNcf === 'B01' ? 'selected' : ''}>B01 - Factura de Crédito Fiscal</option>
           <option value="B02" ${currentDefaultNcf === 'B02' ? 'selected' : ''}>B02 - Factura de Consumo</option>
@@ -231,8 +232,8 @@ function showEditClientRow(id, currentName, currentNit, currentAddress, currentC
         <label for="edit-cli-rst-${id}" style="font-size: 0.85rem; color: var(--clr-text-secondary); cursor: pointer; font-weight: 500;">Acogido al RST</label>
       </div>
       
-      <input id="edit-cli-address-${id}" type="text" class="form-input" value="${currentAddress}" placeholder="Dirección / Email" />
-      <input id="edit-cli-contact-${id}" type="text" class="form-input" value="${currentContact}" placeholder="Contacto" />
+      <input id="edit-cli-address-${id}" type="text" class="form-input" value="${esc(currentAddress)}" placeholder="Dirección / Email" />
+      <input id="edit-cli-contact-${id}" type="text" class="form-input" value="${esc(currentContact)}" placeholder="Contacto" />
       
       <div style="display:flex;gap:6px;margin-top:4px;">
         <button class="btn-primary" style="padding:6px 14px;font-size:0.82rem;"

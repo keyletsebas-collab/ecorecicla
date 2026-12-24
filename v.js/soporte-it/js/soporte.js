@@ -51,7 +51,10 @@ if (typeof showToast !== 'function') {
       document.body.appendChild(container);
     }
     try {
-      if (navigator.vibrate) {
+      const canVibrate = typeof navigator !== 'undefined' &&
+        typeof navigator.vibrate === 'function' &&
+        (navigator.userActivation ? navigator.userActivation.hasBeenActive : false);
+      if (canVibrate) {
         if (type === 'error') navigator.vibrate([30, 50, 30]);
         else if (type === 'warning') navigator.vibrate([25]);
         else navigator.vibrate([15]);
@@ -67,7 +70,19 @@ if (typeof showToast !== 'function') {
     else if (type === 'warning') icon = '⚠️';
     else if (type === 'info') icon = 'ℹ️';
 
-    toast.innerHTML = `<span style="font-size:1.15rem; flex-shrink:0;">${icon}</span><span style="flex:1;">${message}</span>`;
+    let cleanMsg = String(message ?? '').trimStart();
+    if (cleanMsg.startsWith(icon)) {
+      cleanMsg = cleanMsg.slice(icon.length).trimStart();
+    }
+
+    const iconSpan = document.createElement('span');
+    iconSpan.style.cssText = 'font-size:1.15rem; flex-shrink:0;';
+    iconSpan.textContent = icon;
+    const msgSpan = document.createElement('span');
+    msgSpan.style.flex = '1';
+    msgSpan.textContent = cleanMsg;
+    toast.appendChild(iconSpan);
+    toast.appendChild(msgSpan);
     container.appendChild(toast);
 
     setTimeout(() => {
@@ -85,9 +100,13 @@ function cleanUserName(name) {
 }
 // --- Funciones para el Visor de Imágenes ---
 function openImageFullscreen(url) {
-  document.getElementById('image-viewer-img').src = url;
+  const viewerImg = document.getElementById('image-viewer-img');
+  if (viewerImg) {
+    viewerImg.src = url;
+    viewerImg.classList.remove('hidden');
+  }
   const modal = document.getElementById('image-viewer-modal');
-  modal.classList.remove('hidden');
+  if (modal) modal.classList.remove('hidden');
   
   // Ocultamos el scroll del body
   document.body.style.overflow = 'hidden';
@@ -95,8 +114,12 @@ function openImageFullscreen(url) {
 
 function closeImageViewer() {
   const modal = document.getElementById('image-viewer-modal');
-  modal.classList.add('hidden');
-  document.getElementById('image-viewer-img').src = '';
+  if (modal) modal.classList.add('hidden');
+  const viewerImg = document.getElementById('image-viewer-img');
+  if (viewerImg) {
+    viewerImg.removeAttribute('src');
+    viewerImg.classList.add('hidden');
+  }
   
   // Restauramos el scroll del body
   document.body.style.overflow = 'auto';
@@ -583,17 +606,26 @@ function handleImageSelection(e) {
   
   const reader = new FileReader();
   reader.onload = function(evt) {
-    previewImg.src = evt.target.result;
-    previewContainer.classList.remove('hidden');
+    if (previewImg) {
+      previewImg.src = evt.target.result;
+      previewImg.classList.remove('hidden');
+    }
+    if (previewContainer) previewContainer.classList.remove('hidden');
   };
   reader.readAsDataURL(file);
 }
 
 function clearImageAttachment() {
   selectedImageFile = null;
-  document.getElementById('chat-file-input').value = '';
-  document.getElementById('image-preview-container').classList.add('hidden');
-  document.getElementById('image-preview-img').src = '';
+  const fileInput = document.getElementById('chat-file-input');
+  if (fileInput) fileInput.value = '';
+  const previewContainer = document.getElementById('image-preview-container');
+  if (previewContainer) previewContainer.classList.add('hidden');
+  const previewImg = document.getElementById('image-preview-img');
+  if (previewImg) {
+    previewImg.removeAttribute('src');
+    previewImg.classList.add('hidden');
+  }
 }
 
 function appendMessageToUI(msg) {

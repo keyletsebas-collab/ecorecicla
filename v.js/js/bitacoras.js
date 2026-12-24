@@ -12,6 +12,16 @@ function switchBitacoraTab(tabName) {
   if (content) content.classList.add('active');
 }
 
+function _escBit(val) {
+  if (typeof escapeHtml === 'function') return escapeHtml(val);
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // =============================================
 // TAB 1: CONTEO DE BITÁCORAS
 // =============================================
@@ -34,7 +44,7 @@ function renderCountTab() {
 
   const rows = Object.entries(materialTotals).map(([id, m]) => `
     <tr>
-      <td>${m.icon} ${m.name}</td>
+      <td>${_escBit(m.icon)} ${_escBit(m.name)}</td>
       <td>${m.qty.toFixed(2)} [unidades/lb]</td>
       <td>${m.peso.toFixed(2)} kg</td>
       <td><span class="badge badge--green">${formatMoney(m.subtotal)}</span></td>
@@ -46,25 +56,25 @@ function renderCountTab() {
   return `
     <div class="stats-grid" style="margin-bottom:24px;">
       <div class="stat-card">
-        <div class="stat-label">Total Registros</div>
+        <div class="stat-label">${t('bit.total_records')}</div>
         <div class="stat-value stat-value--green">${basicInvoices.length}</div>
-        <div class="stat-sub">Bitácoras creadas</div>
+        <div class="stat-sub">${t('bit.total_records_sub')}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Total Invertido</div>
+        <div class="stat-label">${t('bit.total_invested')}</div>
         <div class="stat-value stat-value--blue">${formatMoney(basicInvoices.reduce((s,i) => s + (i.totalCompra||0), 0))}</div>
-        <div class="stat-sub">Costo de compra</div>
+        <div class="stat-sub">${t('bit.total_invested_sub')}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Total Proyectado (Venta)</div>
+        <div class="stat-label">${t('bit.total_projected')}</div>
         <div class="stat-value stat-value--green">${formatMoney(grandTotal)}</div>
-        <div class="stat-sub">Venta bruta estimada</div>
+        <div class="stat-sub">${t('bit.total_projected_sub')}</div>
       </div>
     </div>
 
     <div style="display:flex; justify-content:flex-end; margin-bottom:16px;">
       <button class="btn-secondary" onclick="exportBitacorasListToExcel(getAllInvoices().filter(i => i.type === 'basica'))">
-        📊 Exportar Bitácora a Excel
+        ${t('bit.export_excel')}
       </button>
     </div>
 
@@ -76,9 +86,9 @@ function renderCountTab() {
           <thead>
             <tr>
               <th>${t('inv.col_mat')}</th>
-              <th>Cant. Acumulada</th>
+              <th>${t('bit.accum_qty')}</th>
               <th>${t('inv.col_weight')}</th>
-              <th>Costo Compra (Inversión)</th>
+              <th>${t('bit.buy_cost_col')}</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -87,7 +97,7 @@ function renderCountTab() {
     </div>` : `
     <div class="empty-state">
       <div class="empty-state-icon">📊</div>
-      <p class="empty-state-text">No hay bitácoras registradas.<br>Crea un nuevo registro en <b>Crear Bitácora</b>.</p>
+      <p class="empty-state-text">${t('bit.empty_msg')}</p>
     </div>`}
   `;
 }
@@ -107,7 +117,7 @@ function renderBasicForm() {
         <div class="form-group" style="margin-bottom: 0;">
           <label class="form-label">${t('inv.select_client')}</label>
           <select id="basic-client-select" class="form-select" onchange="autofillBasicClient(this.value)">
-            <option value="">-- Escribir datos manualmente --</option>
+            <option value="">${t('bit.manual_client_opt')}</option>
           </select>
         </div>
       </div>
@@ -119,7 +129,7 @@ function renderBasicForm() {
           <datalist id="basic-clients-datalist">
             ${(function() {
               const clients = JSON.parse(localStorage.getItem(userKey('recim_clients')) || '[]');
-              return clients.map(c => `<option value="${c.name}">${c.nit ? c.nit : ''}</option>`).join('');
+              return clients.map(c => `<option value="${_escBit(c.name || '')}">${_escBit(c.nit ? c.nit : '')}</option>`).join('');
             })()}
           </datalist>
         </div>
@@ -132,9 +142,11 @@ function renderBasicForm() {
           <select id="basic-colab" class="form-select">
             ${(function() {
               const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
-              let options = `<option value="">${t('inv.no_collaborator')}</option>`;
+              let options = `<option value="">${_escBit(t('inv.no_collaborator'))}</option>`;
               colabs.forEach(c => {
-                options += `<option value="${c.name}">${c.name} (${c.role})</option>`;
+                const cName = _escBit(c.name || '');
+                const cRole = _escBit(c.role || '');
+                options += `<option value="${cName}">${cName} (${cRole})</option>`;
               });
               return options;
             })()}
@@ -148,10 +160,10 @@ function renderBasicForm() {
 
       <div style="margin-top:10px; display:flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
          <button class="btn-secondary" onclick="addBasicEntryRow()" style="margin-bottom:0;">
-           ➕ ${t('lbl.add_material')}
+           ${t('lbl.add_material')}
          </button>
          <div id="basic-live-totals" style="text-align:right; font-weight:700; color:var(--clr-primary-light);">
-           Total Estimado: RD$0.00
+           ${t('bit.est_total')}: ${formatMoney(0)}
          </div>
       </div>
 
@@ -161,7 +173,7 @@ function renderBasicForm() {
       </div>
 
       <div style="display:flex; gap:10px; margin-top:30px;">
-        <button class="btn-primary" onclick="saveBasicInvoiceBatch()" style="flex:2;">💾 Guardar Bitácora</button>
+        <button class="btn-primary" onclick="saveBasicInvoiceBatch()" style="flex:2;">${t('bit.save_btn')}</button>
         <button class="btn-outline" onclick="initBasicForm()" style="flex:1;">${t('inv.clear_form')}</button>
       </div>
     </div>
@@ -174,10 +186,10 @@ function populateBasicClientSelect() {
   
   const clients = JSON.parse(localStorage.getItem(userKey('recim_clients')) || '[]');
   
-  let options = `<option value="">-- Escribir datos manualmente --</option>`;
+  let options = `<option value="">${_escBit(t('bit.manual_client_opt'))}</option>`;
   clients.forEach(c => {
-    const typeLabel = c.type === 'empresa' ? 'Empresa' : 'Persona';
-    options += `<option value="${c.id}">${c.name} (${typeLabel}${c.nit ? ' - ' + c.nit : ''})</option>`;
+    const typeLabel = c.type === 'empresa' ? t('bit.type_company') : t('bit.type_person');
+    options += `<option value="${_escBit(c.id)}">${_escBit(c.name)} (${_escBit(typeLabel)}${c.nit ? ' - ' + _escBit(c.nit) : ''})</option>`;
   });
   
   select.innerHTML = options;
@@ -217,7 +229,7 @@ function addBasicEntryRow() {
   if (!container) return;
 
   const mats = getMaterialCodes();
-  const options = mats.map(m => `<option value="${m.id}">${m.icon} ${m.name}</option>`).join('');
+  const options = mats.map(m => `<option value="${_escBit(m.id)}">${_escBit(m.icon)} ${_escBit(m.name)}</option>`).join('');
 
   const rowId = `row-${Date.now()}`;
   const isMobile = window.innerWidth < 768;
@@ -232,30 +244,30 @@ function addBasicEntryRow() {
   
   html.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-      <h4 style="margin:0; font-size:14px; color:var(--clr-text-muted);">Ítem</h4>
-      <button class="btn-icon" onclick="removeBasicEntryRow('${rowId}')" title="Eliminar" style="color:#ef4444;">✕</button>
+      <h4 style="margin:0; font-size:14px; color:var(--clr-text-muted);">${t('bit.item_lbl')}</h4>
+      <button class="btn-icon" onclick="removeBasicEntryRow('${rowId}')" title="${t('btn.delete')}" style="color:#ef4444;">✕</button>
     </div>
     <div class="form-row" style="grid-template-columns: ${isMobile ? '1fr' : '2fr 1fr'}; margin-bottom:10px;">
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Material</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.material_lbl')}</label>
         <select class="form-select row-mat" onchange="const m = getMaterialCodes().find(x=>x.id===this.value); const row = this.closest('.bitacora-row'); row.querySelector('.row-code').value = m?m.code:''; const prices = (typeof getMarketPrices === 'function') ? getMarketPrices() : {}; const mPrice = m ? (prices[m.code] || { purchase: 0, sell: 0 }) : { purchase: 0, sell: 0 }; row.querySelector('.row-pbuy').value = mPrice.purchase; row.querySelector('.row-psell').value = mPrice.sell; calculateBatchTotals()">
-          <option value="" disabled selected>Seleccionar...</option>
+          <option value="" disabled selected>${t('bit.select_ph')}</option>
           ${options}
         </select>
       </div>
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Código</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.code_lbl')}</label>
         <input type="text" class="form-input row-code" readonly style="background:var(--clr-surface); font-family:monospace; font-size:0.8rem;" />
       </div>
     </div>
     
     <div class="form-row" style="grid-template-columns: 1fr 1fr; margin-bottom:10px;">
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Cantidad / Peso</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.qty_lbl')}</label>
         <input type="number" class="form-input row-qty" placeholder="0" min="0" step="0.01" oninput="calculateBatchTotals()" />
       </div>
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Unidad</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.unit_lbl')}</label>
         <select class="form-select row-unit">
           <option value="lb" selected>libra</option>
           <option value="kg">kg</option>
@@ -268,11 +280,11 @@ function addBasicEntryRow() {
 
     <div class="form-row" style="grid-template-columns: 1fr 1fr;">
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Costo Compra (${getCurrency().symbol})</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.pbuy_lbl')} (${getCurrency().symbol})</label>
         <input type="number" class="form-input row-pbuy" placeholder="0" min="0" step="0.1" oninput="calculateBatchTotals()" />
       </div>
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Prec. Venta (${getCurrency().symbol})</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.psell_lbl')} (${getCurrency().symbol})</label>
         <input type="number" class="form-input row-psell" placeholder="0" min="0" step="0.1" oninput="calculateBatchTotals()" />
       </div>
     </div>
@@ -302,7 +314,7 @@ function calculateBatchTotals() {
 
   const label = document.getElementById('basic-live-totals');
   if (label) {
-    label.textContent = `Balance Neto Estimado: ${formatMoney(totalB)}`;
+    label.textContent = `${t('bit.net_balance')}: ${formatMoney(totalB)}`;
     label.style.color = totalB >= 0 ? 'var(--clr-primary-light)' : '#f87171';
   }
 }
@@ -321,8 +333,11 @@ async function saveBasicInvoiceBatch() {
     if (pesoInput) {
       peso = parseFloat(pesoInput.value) || 0;
     } else {
-      if (unit === 'kg') peso = qty;
-      else if (unit === 'lb') peso = qty * 0.453592;
+      const uNorm = String(unit).trim().toLowerCase();
+      if (uNorm === 'kg' || uNorm === 'kilo' || uNorm === 'kilos' || uNorm.includes('kilogram')) peso = qty;
+      else if (uNorm === 'lb' || uNorm === 'lbs' || uNorm.includes('libra')) peso = qty * 0.453592;
+      else if (uNorm === 'ton' || uNorm === 'tn' || uNorm === 'tm' || uNorm.includes('tonelada')) peso = qty * 1000;
+      else if (uNorm === 'g' || uNorm === 'gr' || uNorm.includes('gram')) peso = qty / 1000;
     }
     const pbuy = parseFloat(tr.querySelector('.row-pbuy').value) || 0;
     const psell = parseFloat(tr.querySelector('.row-psell').value) || 0;
@@ -383,11 +398,9 @@ async function saveBasicInvoiceBatch() {
   showToast(`✅ Bitácora guardada ${invoice.id}`, 'success');
   initBasicForm();
 
-  setTimeout(() => {
-    if (confirm("¿Deseas descargar el Excel de este registro?")) {
-      exportarExcelResiduos(invoice);
-    }
-  }, 800);
+  if (await window.AppDialog.confirm("¿Deseas descargar el Excel de este registro?", "Descargar Excel")) {
+    exportarExcelResiduos(invoice);
+  }
 }
 
 
@@ -423,10 +436,10 @@ function renderBitacorasPage(container) {
           <div>
             <h3 style="margin:0; font-size:1.05rem; font-weight:700; color:var(--clr-text);">
               Panel de Bitácoras Recibidas por API (Reciminsa Field)
-              <span id="ops-field-pending-badge" style="margin-left:8px; background:#f59e0b; color:#0a0f1d; font-size:0.75rem; padding:2px 8px; border-radius:999px; font-weight:800;">0 pendientes</span>
+              <span id="ops-field-pending-badge" style="margin-left:8px; background:#f59e0b; color:#0a0f1d; font-size:0.75rem; padding:2px 8px; border-radius:999px; font-weight:800; white-space:nowrap; display:inline-block;">0 pendientes</span>
             </h3>
             <p style="margin:3px 0 0 0; font-size:0.78rem; color:var(--clr-text-muted);">
-              🔒 Regla de seguridad v.js: Las bitácoras enviadas desde dispositivos de campo <strong>solo se guardan en Supabase</strong> cuando son revisadas y <strong>Aceptadas</strong> en este panel.
+              🔒 Regla de seguridad: Las bitácoras enviadas desde dispositivos de campo <strong>solo se guardan en Supabase</strong> cuando son revisadas y <strong>Aceptadas</strong> en este panel.
             </p>
           </div>
         </div>
@@ -441,10 +454,10 @@ function renderBitacorasPage(container) {
 
     <div class="invoice-tabs">
       <button class="invoice-tab bitacora-tab active" id="bit-tab-btn-crear" onclick="switchBitacoraTab('crear')">
-        ➕ Crear Bitácora Manual
+        ${t('bit.tab_create')}
       </button>
       <button class="invoice-tab bitacora-tab" id="bit-tab-btn-conteo" onclick="switchBitacoraTab('conteo'); refreshBitacoraCountTab()">
-        📊 Conteo (Guardadas en Supabase)
+        ${t('bit.tab_count')}
       </button>
     </div>
 
@@ -485,6 +498,10 @@ function _getBitacorasOpsDbId() {
   }
 }
 
+function _opsBitApi(path) {
+  return typeof window.getOpsApiUrl === 'function' ? window.getOpsApiUrl(path) : path;
+}
+
 async function fetchFieldBitacorasForOpsPanel(showToastFeedback = false) {
   const wrap = document.getElementById('ops-field-bitacoras-table-wrap');
   const badge = document.getElementById('ops-field-pending-badge');
@@ -492,13 +509,15 @@ async function fetchFieldBitacorasForOpsPanel(showToastFeedback = false) {
 
   try {
     const dbId = _getBitacorasOpsDbId();
-    const res = await fetch(`/api/v1/ops/fleet?db_id=${encodeURIComponent(dbId)}`);
+    const res = await fetch(_opsBitApi(`/api/v1/ops/fleet?db_id=${encodeURIComponent(dbId)}`));
     if (!res.ok) throw new Error('Error HTTP ' + res.status);
     const data = await res.json();
     const allBits = Array.isArray(data.bitacoras) ? data.bitacoras : [];
 
-    // Mostrar las pendientes de aprobación (aún no guardadas en Supabase)
-    _pendingFieldBitacoras = allBits.filter(b => b.estado_aprobacion !== 'ACEPTADA' && !b.guardado_en_supabase);
+    // Mostrar las pendientes de aprobación (excluyendo las ANULADAS por administración)
+    _pendingFieldBitacoras = allBits.filter(
+      b => b.estado_aprobacion !== 'ACEPTADA' && b.estado_registro !== 'ANULADO' && !b.guardado_en_supabase
+    );
 
     if (badge) {
       badge.textContent = `${_pendingFieldBitacoras.length} pendiente${_pendingFieldBitacoras.length === 1 ? '' : 's'}`;
@@ -533,7 +552,12 @@ function renderOpsFieldBitacorasPanelTable() {
     return;
   }
 
+  const _esc = (val) => (typeof escapeHtml === 'function')
+    ? escapeHtml(val)
+    : String(val ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
   const rowsHtml = _pendingFieldBitacoras.map(b => {
+    const safeId = Number(b.id) || 0;
     const fechaStr = b.timestamp_captura ? new Date(b.timestamp_captura).toLocaleString() : 'N/A';
     const peso = Number(b.peso_kg || 0).toFixed(2);
     const precio = Number(b.precio_referencia || 0).toFixed(2);
@@ -541,41 +565,45 @@ function renderOpsFieldBitacorasPanelTable() {
     const gpsText = (b.latitud && b.longitud)
       ? `${Number(b.latitud).toFixed(4)}, ${Number(b.longitud).toFixed(4)}`
       : 'Sin GPS';
+    const unidad = _esc(b.unidad_medida || 'kg');
+    const notasHtml = b.notas ? _esc(b.notas) : '<span style="color:var(--clr-text-muted);">Sin notas</span>';
 
     return `
       <tr style="border-bottom:1px solid var(--clr-border);">
         <td style="padding:10px 12px; font-family:monospace; font-size:0.78rem; color:var(--clr-text-muted);">
-          #${b.id}<br><span style="font-size:0.72rem;">${fechaStr}</span>
+          #${safeId}<br><span style="font-size:0.72rem;">${_esc(fechaStr)}</span>
         </td>
         <td style="padding:10px 12px; font-weight:600;">
-          👷 ${b.colaborador_nombre || 'Colaborador'}<br>
-          <span style="font-size:0.72rem; color:var(--clr-text-muted);">📍 ${gpsText}</span>
+          👷 ${_esc(b.colaborador_nombre || 'Colaborador')}<br>
+          <span style="font-size:0.72rem; color:var(--clr-text-muted);">📍 ${_esc(gpsText)}</span>
         </td>
         <td style="padding:10px 12px;">
-          🏢 ${b.cliente_nombre || 'Cliente General'}
+          🏢 ${_esc(b.cliente_nombre || 'Cliente General')}
+          ${b.alerta_catalogo_inactivo ? `<div style="margin-top:4px; display:inline-block; background:rgba(245,158,11,0.18); border:1px solid rgba(245,158,11,0.45); color:#fbbf24; font-size:0.68rem; font-weight:700; padding:2px 6px; border-radius:4px;">⚠️ Catálogo dado de baja en ruta</div>` : ''}
+          ${b.estado_registro === 'AJUSTADO' ? `<div style="margin-top:4px; display:inline-block; background:rgba(59,130,246,0.18); border:1px solid rgba(59,130,246,0.45); color:#60a5fa; font-size:0.68rem; font-weight:700; padding:2px 6px; border-radius:4px;" title="${_esc(b.motivo_ajuste || '')}">📝 AJUSTADO</div>` : ''}
         </td>
         <td style="padding:10px 12px; font-weight:700; color:var(--clr-primary-light);">
-          ♻️ ${b.material_nombre || 'Material'}
+          ♻️ ${_esc(b.material_nombre || 'Material')}
         </td>
         <td style="padding:10px 12px; font-weight:700;">
-          ${peso} ${b.unidad_medida || 'kg'}
+          ${peso} ${unidad}
         </td>
         <td style="padding:10px 12px; font-size:0.8rem;">
-          RD$${precio}/${b.unidad_medida || 'kg'}<br>
+          RD$${precio}/${unidad}<br>
           <strong style="color:#10b981;">Total: RD$${subtotal}</strong>
         </td>
         <td style="padding:10px 12px; font-size:0.78rem; color:var(--clr-text-secondary); max-width:180px; white-space:normal;">
-          ${b.notas || '<span style="color:var(--clr-text-muted);">Sin notas</span>'}
+          ${notasHtml}
         </td>
         <td style="padding:10px 12px; text-align:center;">
           <div style="display:flex; gap:6px; justify-content:center; flex-wrap:wrap;">
-            <button type="button" onclick="acceptFieldBitacora(${b.id})" style="background:#10b981; color:#06130d; border:none; border-radius:6px; padding:6px 10px; font-size:0.76rem; font-weight:800; cursor:pointer;" title="Aceptar y Guardar en Supabase">
+            <button type="button" onclick="acceptFieldBitacora(${safeId})" style="background:#10b981; color:#06130d; border:none; border-radius:6px; padding:6px 10px; font-size:0.76rem; font-weight:800; cursor:pointer;" title="Aceptar y Guardar en Supabase">
               ✅ Aceptar
             </button>
-            <button type="button" onclick="openEditFieldBitacoraModal(${b.id})" style="background:rgba(59,130,246,0.16); color:#60a5fa; border:1px solid rgba(59,130,246,0.35); border-radius:6px; padding:6px 10px; font-size:0.76rem; font-weight:700; cursor:pointer;" title="Editar antes de guardar en Supabase">
+            <button type="button" onclick="openEditFieldBitacoraModal(${safeId})" style="background:rgba(59,130,246,0.16); color:#60a5fa; border:1px solid rgba(59,130,246,0.35); border-radius:6px; padding:6px 10px; font-size:0.76rem; font-weight:700; cursor:pointer;" title="Editar antes de guardar en Supabase">
               ✏️ Editar
             </button>
-            <button type="button" onclick="deleteFieldBitacora(${b.id})" style="background:rgba(239,68,68,0.16); color:#f87171; border:1px solid rgba(239,68,68,0.35); border-radius:6px; padding:6px 10px; font-size:0.76rem; font-weight:700; cursor:pointer;" title="Eliminar / Rechazar bitácora">
+            <button type="button" onclick="deleteFieldBitacora(${safeId})" style="background:rgba(239,68,68,0.16); color:#f87171; border:1px solid rgba(239,68,68,0.35); border-radius:6px; padding:6px 10px; font-size:0.76rem; font-weight:700; cursor:pointer;" title="Eliminar / Rechazar bitácora">
               🗑️ Eliminar
             </button>
           </div>
@@ -614,7 +642,7 @@ async function acceptFieldBitacora(entryId, editedPayload = null) {
 
   try {
     const dbId = _getBitacorasOpsDbId();
-    const res = await fetch('/api/v1/ops/bitacora/accept', {
+    const res = await fetch(_opsBitApi('/api/v1/ops/bitacora/accept'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -643,13 +671,13 @@ async function acceptFieldBitacora(entryId, editedPayload = null) {
       typeName: 'Bitácora (Campo API)',
       source: 'RECIMINSA_FIELD_API',
       client: accepted.cliente_nombre || 'Cliente de Campo',
-      clientId: accepted.cliente_origen_id ? String(accepted.cliente_origen_id) : '',
+      clientId: accepted.cliente_external_id || (accepted.cliente_origen_id ? String(accepted.cliente_origen_id) : ''),
       date: fecha,
-      notes: `${accepted.notas || ''} [GPS: ${accepted.latitud || 'N/A'}, ${accepted.longitud || 'N/A'}]`.trim(),
+      notes: `${accepted.notas || ''} [GPS: ${accepted.latitud ?? accepted.latitud_captura ?? 'N/A'}, ${accepted.longitud ?? accepted.longitud_captura ?? 'N/A'}]`.trim(),
       items: [
         {
           id: Date.now() + Math.random(),
-          matId: String(accepted.material_id || ''),
+          matId: accepted.material_external_id || String(accepted.material_id || ''),
           name: accepted.material_nombre || 'Material Reciclable',
           icon: '♻️',
           qty: pesoKg,
@@ -684,6 +712,10 @@ async function acceptFieldBitacora(entryId, editedPayload = null) {
       });
     }
 
+    if (typeof window.syncPushData === 'function') {
+      window.syncPushData(true);
+    }
+
     closeEditFieldBitacoraModal();
     await fetchFieldBitacorasForOpsPanel(false);
     refreshBitacoraCountTab();
@@ -705,29 +737,34 @@ function openEditFieldBitacoraModal(entryId) {
     document.body.appendChild(modalRoot);
   }
 
+  const _esc = (val) => (typeof escapeHtml === 'function')
+    ? escapeHtml(val)
+    : String(val ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const safeId = Number(b.id) || 0;
+
   modalRoot.innerHTML = `
     <div style="position:fixed; inset:0; background:rgba(0,0,0,0.75); backdrop-filter:blur(4px); z-index:9999; display:flex; align-items:center; justify-content:center; padding:16px;">
       <div class="card card--elevated" style="max-width:520px; width:100%; padding:24px; background:var(--clr-surface-2); border:1px solid rgba(59,130,246,0.4);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-          <h3 style="margin:0; font-size:1.12rem; color:#60a5fa;">✏️ Editar Bitácora de Campo #${b.id}</h3>
+          <h3 style="margin:0; font-size:1.12rem; color:#60a5fa;">✏️ Editar Bitácora de Campo #${safeId}</h3>
           <button type="button" onclick="closeEditFieldBitacoraModal()" style="background:none; border:none; color:var(--clr-text-muted); font-size:1.2rem; cursor:pointer;">✕</button>
         </div>
 
         <div class="form-row" style="grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
           <div class="form-group" style="margin:0;">
             <label class="form-label" style="font-size:0.78rem;">Chofer / Colaborador</label>
-            <input id="edit-fb-colab" type="text" class="form-input" value="${(b.colaborador_nombre || '').replace(/"/g, '&quot;')}" />
+            <input id="edit-fb-colab" type="text" class="form-input" value="${_esc(b.colaborador_nombre || '')}" />
           </div>
           <div class="form-group" style="margin:0;">
             <label class="form-label" style="font-size:0.78rem;">Cliente / Punto de Recogida</label>
-            <input id="edit-fb-cliente" type="text" class="form-input" value="${(b.cliente_nombre || '').replace(/"/g, '&quot;')}" />
+            <input id="edit-fb-cliente" type="text" class="form-input" value="${_esc(b.cliente_nombre || '')}" />
           </div>
         </div>
 
         <div class="form-row" style="grid-template-columns:2fr 1fr 1fr; gap:12px; margin-bottom:12px;">
           <div class="form-group" style="margin:0;">
             <label class="form-label" style="font-size:0.78rem;">Material</label>
-            <input id="edit-fb-material" type="text" class="form-input" value="${(b.material_nombre || '').replace(/"/g, '&quot;')}" />
+            <input id="edit-fb-material" type="text" class="form-input" value="${_esc(b.material_nombre || '')}" />
           </div>
           <div class="form-group" style="margin:0;">
             <label class="form-label" style="font-size:0.78rem;">Peso (kg)</label>
@@ -739,18 +776,23 @@ function openEditFieldBitacoraModal(entryId) {
           </div>
         </div>
 
-        <div class="form-group" style="margin-bottom:18px;">
+        <div class="form-group" style="margin-bottom:12px;">
           <label class="form-label" style="font-size:0.78rem;">Notas / Observaciones</label>
-          <textarea id="edit-fb-notas" class="form-input" style="height:70px;">${b.notas || ''}</textarea>
+          <textarea id="edit-fb-notas" class="form-input" style="height:60px;">${_esc(b.notas || '')}</textarea>
+        </div>
+
+        <div class="form-group" style="margin-bottom:18px;">
+          <label class="form-label" style="font-size:0.78rem; color:#fbbf24;">Motivo del Ajuste Administrativo (Auditoría obligatoria) *</label>
+          <input id="edit-fb-motivo" type="text" class="form-input" placeholder="Ej: Corrección por error de digitación de báscula en rampa" value="${_esc(b.motivo_ajuste || '')}" required />
         </div>
 
         <div style="display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap;">
           <button type="button" class="btn-secondary" onclick="closeEditFieldBitacoraModal()">Cancelar</button>
           <div style="display:flex; gap:8px;">
-            <button type="button" class="btn-secondary" onclick="saveEditedFieldBitacoraOnly(${b.id})" style="border-color:rgba(59,130,246,0.45); color:#60a5fa;">
+            <button type="button" class="btn-secondary" onclick="saveEditedFieldBitacoraOnly(${safeId})" style="border-color:rgba(59,130,246,0.45); color:#60a5fa;">
               💾 Guardar Edición
             </button>
-            <button type="button" class="btn-primary" onclick="saveAndAcceptFieldBitacora(${b.id})" style="background:#10b981; color:#06130d; font-weight:800;">
+            <button type="button" class="btn-primary" onclick="saveAndAcceptFieldBitacora(${safeId})" style="background:#10b981; color:#06130d; font-weight:800;">
               ✅ Guardar y Aceptar en Supabase
             </button>
           </div>
@@ -765,6 +807,15 @@ function closeEditFieldBitacoraModal() {
   if (modalRoot) modalRoot.innerHTML = '';
 }
 
+function _getCurrentAdminAuditId() {
+  try {
+    const s = JSON.parse(localStorage.getItem('recim_session') || '{}');
+    return s.accountId || s.email || 1;
+  } catch (_) {
+    return 1;
+  }
+}
+
 function _collectEditedFieldBitacoraInputs() {
   return {
     colaborador_nombre: document.getElementById('edit-fb-colab')?.value.trim() || 'Colaborador',
@@ -772,7 +823,9 @@ function _collectEditedFieldBitacoraInputs() {
     material_nombre: document.getElementById('edit-fb-material')?.value.trim() || 'Material',
     peso_kg: parseFloat(document.getElementById('edit-fb-peso')?.value) || 0,
     precio_referencia: parseFloat(document.getElementById('edit-fb-precio')?.value) || 0,
-    notas: document.getElementById('edit-fb-notas')?.value.trim() || ''
+    notas: document.getElementById('edit-fb-notas')?.value.trim() || '',
+    motivo_ajuste: document.getElementById('edit-fb-motivo')?.value.trim() || '',
+    modificado_por_admin_id: _getCurrentAdminAuditId()
   };
 }
 
@@ -782,9 +835,13 @@ async function saveEditedFieldBitacoraOnly(entryId) {
     showToast('❌ El peso debe ser mayor a 0 kg', 'error');
     return;
   }
+  if (!payload.motivo_ajuste) {
+    showToast('⚠️ Ingresa el motivo del ajuste para el rastro de auditoría', 'warning');
+    return;
+  }
 
   try {
-    const res = await fetch('/api/v1/ops/bitacora/update', {
+    const res = await fetch(_opsBitApi('/api/v1/ops/bitacora/update'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: Number(entryId), ...payload })
@@ -808,29 +865,44 @@ async function saveAndAcceptFieldBitacora(entryId) {
     showToast('❌ El peso debe ser mayor a 0 kg', 'error');
     return;
   }
+  if (!payload.motivo_ajuste) {
+    showToast('⚠️ Ingresa el motivo del ajuste para el rastro de auditoría', 'warning');
+    return;
+  }
   await acceptFieldBitacora(entryId, payload);
 }
 
-// Eliminar / Rechazar bitácora recibida por API (NO se guarda en Supabase)
+// Anular bitácora recibida por API con rastro de auditoría ANULADO (Sección 5.1)
 async function deleteFieldBitacora(entryId) {
-  if (!confirm(`¿Estás seguro de eliminar la bitácora de campo #${entryId}?\n\nEsta bitácora se descartará y NO se guardará en Supabase.`)) {
+  const motivo = await window.AppDialog.prompt(
+    `Anular bitácora de campo #${entryId} (estado_registro = ANULADO):\nIngresa el motivo de anulación para auditoría:`,
+    'Error de digitación reportado por recolector',
+    'Anular Bitácora de Campo'
+  );
+  if (motivo === null) return;
+  if (!motivo.trim()) {
+    showToast('⚠️ Debes especificar el motivo de anulación para auditoría', 'warning');
     return;
   }
 
   try {
-    const res = await fetch('/api/v1/ops/bitacora/delete', {
+    const res = await fetch(_opsBitApi('/api/v1/ops/bitacora/delete'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: Number(entryId) })
+      body: JSON.stringify({
+        id: Number(entryId),
+        motivo_ajuste: motivo.trim(),
+        modificado_por_admin_id: _getCurrentAdminAuditId()
+      })
     });
     if (!res.ok) {
-      showToast('❌ No se pudo eliminar la bitácora', 'error');
+      showToast('❌ No se pudo anular la bitácora', 'error');
       return;
     }
     await fetchFieldBitacorasForOpsPanel(false);
-    showToast(`🗑️ Bitácora #${entryId} eliminada (no guardada en Supabase)`, 'info');
+    showToast(`🗑️ Bitácora #${entryId} marcada como ANULADA (con rastro de auditoría)`, 'info');
   } catch (err) {
-    showToast('❌ Error al eliminar la bitácora', 'error');
+    showToast('❌ Error al anular la bitácora', 'error');
   }
 }
 

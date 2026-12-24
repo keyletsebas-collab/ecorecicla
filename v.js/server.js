@@ -9,7 +9,7 @@ const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { handleApiV1Request } = require('./api/v1');
+const { handleApiV1Request, initCloudStore, flushCloudStore } = require('./api/v1');
 
 const PORT = process.env.PORT || 3040;
 const ROOT = path.resolve(__dirname);
@@ -45,7 +45,11 @@ function parseJsonBody(req) {
     req.on('end', () => {
       if (!raw) return resolve({});
       try {
-        resolve(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return resolve({});
+        }
+        resolve(parsed);
       } catch (_) {
         resolve({});
       }
@@ -60,7 +64,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Token'
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Token, X-Android-Id, X-Api-Key'
     });
     res.end();
     return;
@@ -107,12 +111,57 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // 2.b Endpoint local ReciBot (/api/chat) para Reciminsa Ops
+  if (parsedUrl.pathname === '/api/chat') {
+    const body = req.method === 'POST' ? await parseJsonBody(req) : {};
+    const safeBody = (body && typeof body === 'object' && !Array.isArray(body)) ? body : {};
+    const rawMsg = String(safeBody.message || parsedUrl.searchParams.get('message') || '').trim();
+    const extracted = rawMsg.includes('Consulta del usuario:')
+      ? rawMsg.split('Consulta del usuario:').pop().trim()
+      : rawMsg;
+    const lower = extracted.toLowerCase();
+
+    let reply = '';
+    if (!extracted || /^(hola|buenas|saludos|hey|hi|hello)\b/.test(lower)) {
+      reply = '¡Hola! Soy **ReciBot** 🤖 en Reciminsa Ops. Puedo ayudarte con bitácoras, monitoreo GPS de flota, pairing de dispositivos, balances y auditoría de materiales.';
+    } else if (lower.includes('ayuda') || lower.includes('help') || lower.includes('que puedes hacer')) {
+      reply = '**Ayuda de Reciminsa Ops (ReciBot)** 🤖<br><br>' +
+        '• **Bitácoras & Bandeja Field**: Revisa, edita o aprueba recogidas de campo.<br>' +
+        '• **Monitoreo GPS (Flota)**: Consulta unidades en ruta, desconectadas o fuera de turno.<br>' +
+        '• **Colaboradores & Pairing**: Emite códigos OTP `REC-XXXXXX` (15 min) o revoca terminales.<br>' +
+        '• **Cálculos y Auditoría**: Escribe por ejemplo `500 kg a 12` o `Auditar materiales`.';
+    } else if (lower.includes('telemetria') || lower.includes('telemetría') || lower.includes('gps') || lower.includes('flota')) {
+      reply = 'En **🛰️ Monitoreo GPS (Flota)** puedes ver en tiempo real las unidades conectadas (🟢 <=60s), desconectadas (🔴 >60s) y fuera de turno (🔵), además de alertas de Mock GPS o sensor apagado.';
+    } else if (lower.includes('pairing') || lower.includes('vincular') || lower.includes('field')) {
+      reply = 'Para vincular **Reciminsa Field**, ve a **🤝 Colaboradores & Pairing**, pulsa **🔑 Pairing** en el operador activo y usa el código `REC-XXXXXX` antes de 15 minutos.';
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*'
+    });
+    res.end(JSON.stringify({ ok: true, reply }));
+    return;
+  }
+
   // 3. Enrutamiento estático para Reciminsa Ops y Reciminsa Field
   let reqPath = decodeURI(parsedUrl.pathname);
+  if (reqPath === '/field' || reqPath === '/reciminsa-field') {
+    const locationTarget = reqPath + '/' + (parsedUrl.search || '');
+    res.writeHead(302, {
+      'Location': locationTarget,
+      'Cache-Control': 'no-cache'
+    });
+    res.end();
+    return;
+  }
   if (reqPath === '/' || reqPath === '') {
     reqPath = '/index.html';
-  } else if (reqPath === '/field' || reqPath === '/field/' || reqPath === '/reciminsa-field' || reqPath === '/reciminsa-field/') {
+  } else if (reqPath === '/field/' || reqPath === '/reciminsa-field/') {
     reqPath = '/reciminsa-field/index.html';
+  } else if (reqPath.startsWith('/field/')) {
+    reqPath = '/reciminsa-field/' + reqPath.slice('/field/'.length);
   }
 
   const filePath = path.join(ROOT, reqPath);
@@ -143,11 +192,26 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
-  server.listen(PORT, () => {
-    console.log(`🚀 [Reciminsa Ops v.js] Consola & API Gateway activa en http://localhost:${PORT}`);
-    console.log(`📱 [Reciminsa Field] Cliente móvil de campo en http://localhost:${PORT}/field`);
-    console.log(`🔌 [API REST v1] Endpoints activos en http://localhost:${PORT}/api/v1/*`);
-  });
+  initCloudStore()
+    .catch((err) => console.warn('[Reciminsa Ops] Advertencia initCloudStore:', err && err.message ? err.message : err))
+    .finally(() => {
+      server.listen(PORT, '0.0.0.0', () => {
+        console.log(`🚀 [Reciminsa Ops v.js] Consola & API Gateway activa en http://localhost:${PORT}`);
+        console.log(`📱 [Reciminsa Field] Cliente móvil de campo en http://localhost:${PORT}/field`);
+        console.log(`🔌 [API REST v1] Endpoints activos en http://localhost:${PORT}/api/v1/*`);
+      });
+    });
+
+  const gracefulShutdown = async (signal) => {
+    console.log(`[Reciminsa Ops] Señal ${signal} recibida, sincronizando estado en la nube...`);
+    try {
+      await flushCloudStore();
+    } catch (_) {}
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 4000).unref();
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 module.exports = server;

@@ -3,6 +3,17 @@
    Depends on: materials.js, i18n.js, excel-utils.js, invoices.js (for saveInvoice/getAllInvoices)
    ============================================= */
 
+function escapeHtmlBit(str) {
+  if (str === null || str === undefined) return '';
+  return String(str).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[ch]));
+}
+
 function switchBitacoraTab(tabName) {
   document.querySelectorAll('.bitacora-tab').forEach(t_ => t_.classList.remove('active'));
   document.querySelectorAll('.bitacora-tab-content').forEach(c => c.classList.remove('active'));
@@ -34,7 +45,7 @@ function renderCountTab() {
 
   const rows = Object.entries(materialTotals).map(([id, m]) => `
     <tr>
-      <td>${m.icon} ${m.name}</td>
+      <td>${escapeHtmlBit(m.icon)} ${escapeHtmlBit(m.name)}</td>
       <td>${m.qty.toFixed(2)} [unidades/lb]</td>
       <td>${m.peso.toFixed(2)} kg</td>
       <td><span class="badge badge--green">${formatMoney(m.subtotal)}</span></td>
@@ -46,25 +57,25 @@ function renderCountTab() {
   return `
     <div class="stats-grid" style="margin-bottom:24px;">
       <div class="stat-card">
-        <div class="stat-label">Total Registros</div>
+        <div class="stat-label">${t('bit.total_records')}</div>
         <div class="stat-value stat-value--green">${basicInvoices.length}</div>
-        <div class="stat-sub">Bitácoras creadas</div>
+        <div class="stat-sub">${t('bit.total_records_sub')}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Total Invertido</div>
+        <div class="stat-label">${t('bit.total_invested')}</div>
         <div class="stat-value stat-value--blue">${formatMoney(basicInvoices.reduce((s,i) => s + (i.totalCompra||0), 0))}</div>
-        <div class="stat-sub">Costo de compra</div>
+        <div class="stat-sub">${t('bit.total_invested_sub')}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Total Proyectado (Venta)</div>
+        <div class="stat-label">${t('bit.total_projected')}</div>
         <div class="stat-value stat-value--green">${formatMoney(grandTotal)}</div>
-        <div class="stat-sub">Venta bruta estimada</div>
+        <div class="stat-sub">${t('bit.total_projected_sub')}</div>
       </div>
     </div>
 
     <div style="display:flex; justify-content:flex-end; margin-bottom:16px;">
       <button class="btn-secondary" onclick="exportBitacorasListToExcel(getAllInvoices().filter(i => i.type === 'basica'))">
-        📊 Exportar Bitácora a Excel
+        ${t('bit.export_excel')}
       </button>
     </div>
 
@@ -76,9 +87,9 @@ function renderCountTab() {
           <thead>
             <tr>
               <th>${t('inv.col_mat')}</th>
-              <th>Cant. Acumulada</th>
+              <th>${t('bit.accum_qty')}</th>
               <th>${t('inv.col_weight')}</th>
-              <th>Costo Compra (Inversión)</th>
+              <th>${t('bit.buy_cost_col')}</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -87,7 +98,7 @@ function renderCountTab() {
     </div>` : `
     <div class="empty-state">
       <div class="empty-state-icon">📊</div>
-      <p class="empty-state-text">No hay bitácoras registradas.<br>Crea un nuevo registro en <b>Crear Bitácora</b>.</p>
+      <p class="empty-state-text">${t('bit.empty_msg')}</p>
     </div>`}
   `;
 }
@@ -107,7 +118,7 @@ function renderBasicForm() {
         <div class="form-group" style="margin-bottom: 0;">
           <label class="form-label">${t('inv.select_client')}</label>
           <select id="basic-client-select" class="form-select" onchange="autofillBasicClient(this.value)">
-            <option value="">-- Escribir datos manualmente --</option>
+            <option value="">${t('bit.manual_client_opt')}</option>
           </select>
         </div>
       </div>
@@ -116,12 +127,7 @@ function renderBasicForm() {
         <div class="form-group">
           <label class="form-label">${t('lbl.client')}</label>
           <input id="basic-client" type="text" class="form-input" list="basic-clients-datalist" placeholder="Nombre completo" />
-          <datalist id="basic-clients-datalist">
-            ${(function() {
-              const clients = JSON.parse(localStorage.getItem(userKey('recim_clients')) || '[]');
-              return clients.map(c => `<option value="${c.name}">${c.nit ? c.nit : ''}</option>`).join('');
-            })()}
-          </datalist>
+          <datalist id="basic-clients-datalist"></datalist>
         </div>
         <div class="form-group">
           <label class="form-label">${t('lbl.invoice_date')}</label>
@@ -129,16 +135,7 @@ function renderBasicForm() {
         </div>
         <div class="form-group">
           <label class="form-label">${t('inv.collaborator')}</label>
-          <select id="basic-colab" class="form-select">
-            ${(function() {
-              const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
-              let options = `<option value="">${t('inv.no_collaborator')}</option>`;
-              colabs.forEach(c => {
-                options += `<option value="${c.name}">${c.name} (${c.role})</option>`;
-              });
-              return options;
-            })()}
-          </select>
+          <select id="basic-colab" class="form-select"></select>
         </div>
       </div>
 
@@ -148,10 +145,10 @@ function renderBasicForm() {
 
       <div style="margin-top:10px; display:flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
          <button class="btn-secondary" onclick="addBasicEntryRow()" style="margin-bottom:0;">
-           ➕ ${t('lbl.add_material')}
+           ${t('lbl.add_material')}
          </button>
          <div id="basic-live-totals" style="text-align:right; font-weight:700; color:var(--clr-primary-light);">
-           Total Estimado: RD$0.00
+           ${t('bit.est_total')}: ${formatMoney(0)}
          </div>
       </div>
 
@@ -161,7 +158,7 @@ function renderBasicForm() {
       </div>
 
       <div style="display:flex; gap:10px; margin-top:30px;">
-        <button class="btn-primary" onclick="saveBasicInvoiceBatch()" style="flex:2;">💾 Guardar Bitácora</button>
+        <button class="btn-primary" onclick="saveBasicInvoiceBatch()" style="flex:2;">${t('bit.save_btn')}</button>
         <button class="btn-outline" onclick="initBasicForm()" style="flex:1;">${t('inv.clear_form')}</button>
       </div>
     </div>
@@ -170,17 +167,51 @@ function renderBasicForm() {
 
 function populateBasicClientSelect() {
   const select = document.getElementById('basic-client-select');
-  if (!select) return;
-  
+  const datalist = document.getElementById('basic-clients-datalist');
+  const colabSelect = document.getElementById('basic-colab');
   const clients = JSON.parse(localStorage.getItem(userKey('recim_clients')) || '[]');
-  
-  let options = `<option value="">-- Escribir datos manualmente --</option>`;
-  clients.forEach(c => {
-    const typeLabel = c.type === 'empresa' ? 'Empresa' : 'Persona';
-    options += `<option value="${c.id}">${c.name} (${typeLabel}${c.nit ? ' - ' + c.nit : ''})</option>`;
-  });
-  
-  select.innerHTML = options;
+
+  if (select) {
+    select.innerHTML = '';
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = t('bit.manual_client_opt');
+    select.appendChild(defaultOpt);
+
+    clients.forEach(c => {
+      const opt = document.createElement('option');
+      const typeLabel = c.type === 'empresa' ? t('bit.type_company') : t('bit.type_person');
+      opt.value = c.id != null ? String(c.id) : '';
+      opt.textContent = `${c.name || ''} (${typeLabel}${c.nit ? ' - ' + c.nit : ''})`;
+      select.appendChild(opt);
+    });
+  }
+
+  if (datalist) {
+    datalist.innerHTML = '';
+    clients.forEach(c => {
+      const opt = document.createElement('option');
+      opt.value = c.name != null ? String(c.name) : '';
+      opt.textContent = c.nit ? String(c.nit) : '';
+      datalist.appendChild(opt);
+    });
+  }
+
+  if (colabSelect) {
+    const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
+    colabSelect.innerHTML = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = t('inv.no_collaborator');
+    colabSelect.appendChild(noneOpt);
+
+    colabs.forEach(c => {
+      const opt = document.createElement('option');
+      opt.value = c.name != null ? String(c.name) : '';
+      opt.textContent = `${c.name || ''} (${c.role || ''})`;
+      colabSelect.appendChild(opt);
+    });
+  }
 }
 
 function autofillBasicClient(clientId) {
@@ -217,7 +248,7 @@ function addBasicEntryRow() {
   if (!container) return;
 
   const mats = getMaterialCodes();
-  const options = mats.map(m => `<option value="${m.id}">${m.icon} ${m.name}</option>`).join('');
+  const options = mats.map(m => `<option value="${escapeHtmlBit(m.id)}">${escapeHtmlBit(m.icon)} ${escapeHtmlBit(m.name)}</option>`).join('');
 
   const rowId = `row-${Date.now()}`;
   const isMobile = window.innerWidth < 768;
@@ -232,30 +263,30 @@ function addBasicEntryRow() {
   
   html.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-      <h4 style="margin:0; font-size:14px; color:var(--clr-text-muted);">Ítem</h4>
-      <button class="btn-icon" onclick="removeBasicEntryRow('${rowId}')" title="Eliminar" style="color:#ef4444;">✕</button>
+      <h4 style="margin:0; font-size:14px; color:var(--clr-text-muted);">${t('bit.item_lbl')}</h4>
+      <button class="btn-icon" onclick="removeBasicEntryRow('${rowId}')" title="${t('btn.delete')}" style="color:#ef4444;">✕</button>
     </div>
     <div class="form-row" style="grid-template-columns: ${isMobile ? '1fr' : '2fr 1fr'}; margin-bottom:10px;">
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Material</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.material_lbl')}</label>
         <select class="form-select row-mat" onchange="const m = getMaterialCodes().find(x=>x.id===this.value); const row = this.closest('.bitacora-row'); row.querySelector('.row-code').value = m?m.code:''; const prices = (typeof getMarketPrices === 'function') ? getMarketPrices() : {}; const mPrice = m ? (prices[m.code] || { purchase: 0, sell: 0 }) : { purchase: 0, sell: 0 }; row.querySelector('.row-pbuy').value = mPrice.purchase; row.querySelector('.row-psell').value = mPrice.sell; calculateBatchTotals()">
-          <option value="" disabled selected>Seleccionar...</option>
+          <option value="" disabled selected>${t('bit.select_ph')}</option>
           ${options}
         </select>
       </div>
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Código</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.code_lbl')}</label>
         <input type="text" class="form-input row-code" readonly style="background:var(--clr-surface); font-family:monospace; font-size:0.8rem;" />
       </div>
     </div>
     
     <div class="form-row" style="grid-template-columns: 1fr 1fr; margin-bottom:10px;">
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Cantidad / Peso</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.qty_lbl')}</label>
         <input type="number" class="form-input row-qty" placeholder="0" min="0" step="0.01" oninput="calculateBatchTotals()" />
       </div>
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Unidad</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.unit_lbl')}</label>
         <select class="form-select row-unit">
           <option value="lb" selected>libra</option>
           <option value="kg">kg</option>
@@ -268,11 +299,11 @@ function addBasicEntryRow() {
 
     <div class="form-row" style="grid-template-columns: 1fr 1fr;">
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Costo Compra (${getCurrency().symbol})</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.pbuy_lbl')} (${getCurrency().symbol})</label>
         <input type="number" class="form-input row-pbuy" placeholder="0" min="0" step="0.1" oninput="calculateBatchTotals()" />
       </div>
       <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="font-size:12px;">Prec. Venta (${getCurrency().symbol})</label>
+        <label class="form-label" style="font-size:12px;">${t('bit.psell_lbl')} (${getCurrency().symbol})</label>
         <input type="number" class="form-input row-psell" placeholder="0" min="0" step="0.1" oninput="calculateBatchTotals()" />
       </div>
     </div>
@@ -302,7 +333,7 @@ function calculateBatchTotals() {
 
   const label = document.getElementById('basic-live-totals');
   if (label) {
-    label.textContent = `Balance Neto Estimado: ${formatMoney(totalB)}`;
+    label.textContent = `${t('bit.net_balance')}: ${formatMoney(totalB)}`;
     label.style.color = totalB >= 0 ? 'var(--clr-primary-light)' : '#f87171';
   }
 }
@@ -321,8 +352,11 @@ async function saveBasicInvoiceBatch() {
     if (pesoInput) {
       peso = parseFloat(pesoInput.value) || 0;
     } else {
-      if (unit === 'kg') peso = qty;
-      else if (unit === 'lb') peso = qty * 0.453592;
+      const uNorm = String(unit).trim().toLowerCase();
+      if (uNorm === 'kg' || uNorm === 'kilo' || uNorm === 'kilos' || uNorm.includes('kilogram')) peso = qty;
+      else if (uNorm === 'lb' || uNorm === 'lbs' || uNorm.includes('libra')) peso = qty * 0.453592;
+      else if (uNorm === 'ton' || uNorm === 'tn' || uNorm === 'tm' || uNorm.includes('tonelada')) peso = qty * 1000;
+      else if (uNorm === 'g' || uNorm === 'gr' || uNorm.includes('gram')) peso = qty / 1000;
     }
     const pbuy = parseFloat(tr.querySelector('.row-pbuy').value) || 0;
     const psell = parseFloat(tr.querySelector('.row-psell').value) || 0;
@@ -383,11 +417,9 @@ async function saveBasicInvoiceBatch() {
   showToast(`✅ Bitácora guardada ${invoice.id}`, 'success');
   initBasicForm();
 
-  setTimeout(() => {
-    if (confirm("¿Deseas descargar el Excel de este registro?")) {
-      exportarExcelResiduos(invoice);
-    }
-  }, 800);
+  if (await window.AppDialog.confirm("¿Deseas descargar el Excel de este registro?", "Descargar Excel")) {
+    exportarExcelResiduos(invoice);
+  }
 }
 
 
@@ -405,10 +437,10 @@ function renderBitacorasPage(container) {
 
     <div class="invoice-tabs">
       <button class="invoice-tab bitacora-tab active" id="bit-tab-btn-crear" onclick="switchBitacoraTab('crear')">
-        ➕ Crear Bitácora
+        ${t('bit.tab_create')}
       </button>
       <button class="invoice-tab bitacora-tab" id="bit-tab-btn-conteo" onclick="switchBitacoraTab('conteo'); refreshBitacoraCountTab()">
-        📊 Conteo
+        ${t('bit.tab_count')}
       </button>
     </div>
 

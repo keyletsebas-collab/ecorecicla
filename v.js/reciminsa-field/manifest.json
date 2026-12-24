@@ -1,0 +1,23 @@
+{
+  "name": "Reciminsa Field – Terminal de Campo",
+  "short_name": "Reciminsa Field",
+  "description": "Terminal móvil ligera INSERT-only para captura de bitácoras y telemetría GPS (v.js)",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

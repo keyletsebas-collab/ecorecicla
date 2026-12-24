@@ -4,7 +4,8 @@ Thumbs.db
 *.log
 .env
 .vercel/
-api/
+/api/
+v.js/data/
 supabase_schema.sql
 init_db.sql
 db_config.php
@@ -30,4 +31,15 @@ rcapp/
 *.log
 *.props
 *.cache
-reciminsaapp windows port/
+reciminsaapp windows port/
+
+# Android Release Signing & Local Build Dist (NUNCA subir a Git)
+.signing/
+*.keystore
+*.jks
+dist-android/
+test-automation/downloads/
+test-automation/screenshots/
+test-automation/e2e-summary.json
+
+

@@ -34,22 +34,38 @@ function getSettings() {
     if (shared.companyRNC) localSettings.companyRNC = shared.companyRNC;
     if (shared.companyPhone) {
       localSettings.companyPhone = shared.companyPhone;
+      localSettings.userPhone = shared.companyPhone;
     }
     if (shared.companyEmail) {
       localSettings.companyEmail = shared.companyEmail;
+      localSettings.userEmail = shared.companyEmail;
     }
     if (shared.companyAddress) localSettings.companyAddress = shared.companyAddress;
     if (shared.companyLogo) localSettings.companyLogo = shared.companyLogo;
+    if (shared.companySlogan) localSettings.companySlogan = shared.companySlogan;
   } catch(e){}
   localSettings.currency = 'dop';
   return localSettings;
 }
 
-function saveSetting(key, value) {
+function saveSetting(key, value, options = {}) {
   const settingsKey = typeof userKey === 'function' ? userKey('recim_settings') : 'recim_settings';
-  const s = JSON.parse(localStorage.getItem(settingsKey) || '{}');
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem(settingsKey) || '{}'); } catch (_) {}
   s[key] = value;
-  localStorage.setItem(settingsKey, JSON.stringify(s));
+  const nowIso = new Date().toISOString();
+  s._updatedAt = nowIso;
+  if (options && options.isReset) {
+    s._explicitResetAt = nowIso;
+  }
+  try {
+    localStorage.setItem(settingsKey, JSON.stringify(s));
+  } catch (e) {
+    console.error('Error guardando recim_settings en localStorage:', e);
+  }
+  if (!options.skipCloud && ['colorTheme', 'darkMode', 'language'].includes(key)) {
+    scheduleCompanySettingsCloudPush(false);
+  }
 }
 
 // ---- Apply stored settings on boot ----
@@ -61,7 +77,7 @@ function applySettings() {
   // Apply custom app brand name if set
   const brandEl = document.querySelector('.sidebar-brand');
   if (brandEl) {
-    brandEl.textContent = s.companyName || 'Reciminsaap';
+    brandEl.textContent = s.companyName || 'Reciminsa Ops';
   }
   
   // Apply custom logo if set
@@ -69,6 +85,17 @@ function applySettings() {
   if (logoEl) {
     logoEl.src = s.companyLogo || 'logo-no-white-lines.png';
   }
+}
+
+function hexToRgbaStr(hex, alpha) {
+  if (!hex || typeof hex !== 'string') return `rgba(34, 197, 94, ${alpha})`;
+  let clean = hex.replace('#', '').trim();
+  if (clean.length === 3) clean = clean.split('').map(c => c + c).join('');
+  const r = parseInt(clean.substring(0, 2), 16);
+  const g = parseInt(clean.substring(2, 4), 16);
+  const b = parseInt(clean.substring(4, 6), 16);
+  if (isNaN(r) || isNaN(g) || isNaN(b)) return `rgba(34, 197, 94, ${alpha})`;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function applyColorTheme(themeId, save = true) {
@@ -79,12 +106,28 @@ function applyColorTheme(themeId, save = true) {
   root.style.setProperty('--clr-primary-dark', theme.dark);
   root.style.setProperty('--clr-primary-light', theme.primary);
   root.style.setProperty('--clr-primary-glow', theme.glow);
+  root.style.setProperty('--clr-accent', theme.primary);
+  root.style.setProperty('--clr-border', hexToRgbaStr(theme.primary, 0.18));
+  root.style.setProperty('--clr-border-strong', hexToRgbaStr(theme.primary, 0.35));
+  root.style.setProperty('--shadow-glow', `0 0 20px ${hexToRgbaStr(theme.primary, 0.25)}`);
+  root.style.setProperty('--clr-primary-tint', hexToRgbaStr(theme.primary, 0.15));
+  root.style.setProperty('--clr-primary-shadow', hexToRgbaStr(theme.primary, 0.36));
+  root.setAttribute('data-color-theme', theme.id);
   if (save) saveSetting('colorTheme', themeId);
 }
 
 // =============================================
 // RENDER SETTINGS PAGE
 // =============================================
+
+function escapeSettingHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function renderSettingsPage(container) {
   let session = JSON.parse(localStorage.getItem('recim_session') || '{}');
@@ -125,23 +168,23 @@ function renderSettingsPage(container) {
       <div class="card card--elevated settings-section">
         <h3 class="settings-section-title">${t('set.account')}</h3>
         <div class="settings-profile-card">
-          <div class="settings-avatar" id="settings-avatar-el">${(session.avatar || (session.name || 'U')[0]).toUpperCase()}</div>
+          <div class="settings-avatar" id="settings-avatar-el">${escapeSettingHtml((session.avatar || (session.name || 'U')[0]).toUpperCase())}</div>
           <div class="settings-profile-info">
             <div style="display:flex;align-items:center;gap:8px;">
-              <div class="settings-profile-name" id="settings-display-name">${(session.name || 'Usuario').split(' | ')[0].trim()}</div>
+              <div class="settings-profile-name" id="settings-display-name">${escapeSettingHtml((session.name || 'Usuario').split(' | ')[0].trim())}</div>
               <button class="btn-secondary" style="padding:3px 8px;font-size:0.75rem;" onclick="showNameEditor()">✏️</button>
             </div>
             <div id="settings-name-editor" style="display:none;margin-top:8px;">
               <div style="display:flex;gap:8px;align-items:center;">
                 <input id="settings-name-input" type="text" class="form-input"
-                       value="${(session.name || '').split(' | ')[0].trim()}"
+                       value="${escapeSettingHtml((session.name || '').split(' | ')[0].trim())}"
                        style="flex:1;padding:6px 10px;"
                        onkeydown="if(event.key==='Enter') saveAccountName(); if(event.key==='Escape') hideNameEditor()" />
                 <button class="btn-primary" style="padding:6px 12px;font-size:0.82rem;" onclick="saveAccountName()">✓</button>
                 <button class="btn-secondary" style="padding:6px 10px;font-size:0.82rem;" onclick="hideNameEditor()">✕</button>
               </div>
             </div>
-            <div class="settings-profile-email">${session.email || '—'}</div>
+            <div class="settings-profile-email">${escapeSettingHtml(session.email || '—')}</div>
             <div class="settings-profile-badge">
               ${session.provider === 'google' ? '<span class="badge badge--blue">🔵 Google</span>' : ''}
               ${session.provider === 'facebook' ? '<span class="badge badge--blue">🔵 Facebook</span>' : ''}
@@ -160,7 +203,7 @@ function renderSettingsPage(container) {
           <span class="settings-item-value">${session.provider || '—'}</span>
         </div>
         <div class="settings-item" style="margin-top:12px; flex-direction:column; gap:8px;">
-          <button class="btn-danger" style="width:100%;justify-content:center;" onclick="handleLogout()">🚪 Cerrar sesión</button>
+          <button class="btn-danger" style="width:100%;justify-content:center;" onclick="handleLogout()">${t('set.logout_btn')}</button>
         </div>
       </div>
 
@@ -174,7 +217,7 @@ function renderSettingsPage(container) {
             ${t('set.export_excel')}
           </button>
 
-          <button class="btn-primary" style="width:100%;justify-content:center;background:linear-gradient(135deg, #22c55e, #15803d);" onclick="showExcelExportModal()">
+          <button class="btn-primary" style="width:100%;justify-content:center;" onclick="showExcelExportModal()">
             ${t('set.export_excel_custom')}
           </button>
           
@@ -229,11 +272,12 @@ function renderSettingsPage(container) {
 
       <!-- ===== MÓDULOS ACTIVOS ===== -->
       <div class="card card--elevated settings-section">
-        <h3 class="settings-section-title">🧩 Módulos Activos</h3>
-        <p style="font-size:0.8rem; color:var(--clr-text-muted); margin-bottom:12px;">Activa o desactiva las secciones de la aplicación que no utilices.</p>
-        <div style="display:flex; flex-direction:column; gap:12px; background:var(--clr-surface-3); border-radius:var(--r-md); padding:16px;">
-          ${renderModulesChecklist()}
-        </div>
+        <h3 class="settings-section-title">${t('set.modules_title')}</h3>
+        <p style="font-size:0.8rem; color:var(--clr-text-muted); margin-bottom:12px;">${t('set.modules_desc')}</p>
+        ${(session.familyId && typeof isCurrentUserAdminOrFounder === 'function' && !isCurrentUserAdminOrFounder())
+          ? `<div style="padding:12px; background:var(--clr-surface-3); border:1px solid var(--clr-border); border-radius:var(--r-md); font-size:0.82rem; color:var(--clr-text-muted);">${t('set.modules_locked')}</div>`
+          : `<div style="display:flex; flex-direction:column; gap:12px; background:var(--clr-surface-3); border-radius:var(--r-md); padding:16px;">${renderModulesChecklist()}</div>`
+        }
       </div>
 
       <!-- ===== RESPALDO EN GOOGLE DRIVE (tamaño similar a Módulos Activos) ===== -->
@@ -251,7 +295,7 @@ function renderSettingsPage(container) {
           <div class="form-group" style="margin-top:4px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 6px;">
               <label class="form-label" style="font-size:0.75rem; margin-bottom:0; font-weight:600;">${t('set.gdrive_folder')}</label>
-              ${gdriveFolderVal ? `<button id="btn-edit-gdrive" class="btn-secondary" style="padding:4px 8px; font-size:0.75rem; border-radius:4px;" onclick="toggleGDriveEdit()">✏️ Editar</button>` : ''}
+              ${gdriveFolderVal ? `<button id="btn-edit-gdrive" class="btn-secondary" style="padding:4px 8px; font-size:0.75rem; border-radius:4px;" onclick="toggleGDriveEdit()">${t('set.gdrive_edit')}</button>` : ''}
             </div>
             <input id="settings-gdrive-folder" type="text" class="form-input" 
                    placeholder="${t('set.gdrive_folder_ph')}" 
@@ -261,9 +305,9 @@ function renderSettingsPage(container) {
           </div>
 
           <div style="display:flex; align-items:center; justify-content:space-between; padding:8px 0; border-top:1px solid var(--clr-border);">
-            <span class="settings-item-label" style="font-weight:600;">Estado de Conexión</span>
+            <span class="settings-item-label" style="font-weight:600;">${t('set.gdrive_conn_status')}</span>
             <span id="gdrive-status-badge" class="badge" style="font-size:0.75rem; padding:4px 10px; border-radius:6px; font-weight:600;">
-              Calculando...
+              ${t('set.gdrive_calculating')}
             </span>
           </div>
 
@@ -273,61 +317,67 @@ function renderSettingsPage(container) {
           </button>
 
           <button id="btn-force-gdrive" class="btn-secondary" style="width:100%; justify-content:center; gap:8px; margin-top: 6px; padding: 10px; font-weight:600; font-size: 0.88rem;" onclick="handleForceGDriveBackup()">
-            <span>🚀 Enviar Respaldo Ahora</span>
+            <span>${t('set.gdrive_send_now')}</span>
             <div class="btn-spinner hidden" id="gdrive-force-spinner"></div>
           </button>
 
           <button id="btn-gdrive-advanced" class="btn-secondary" style="width:100%; justify-content:center; gap:8px; margin-top: 6px; padding: 9px; font-weight:600; font-size: 0.85rem;" onclick="openGDriveAdvancedModal()">
-            <span>⚙️ Opciones Avanzadas</span>
+            <span>${t('set.gdrive_advanced')}</span>
           </button>
         </div>
       </div>
 
       <!-- ===== COMPARTIR EN EMPRESA ===== -->
       <div class="card card--elevated settings-section">
-        <h3 class="settings-section-title">🏢 Compartir en Empresa</h3>
+        <h3 class="settings-section-title">${t('set.share_title')}</h3>
         <div id="settings-family-container">
-          <div style="font-size:0.85rem;color:var(--clr-text-muted);">Cargando...</div>
+          <div style="font-size:0.85rem;color:var(--clr-text-muted);">${t('set.gdrive_calculating')}</div>
         </div>
       </div>
 
       <!-- ===== CACHÉ Y DATOS (tamaño similar a Compartir en Empresa) ===== -->
       <div class="card card--elevated settings-section">
-        <h3 class="settings-section-title">🗂 Almacenamiento y Caché</h3>
-        <div id="cache-breakdown">Calculando...</div>
+        <h3 class="settings-section-title">${t('set.cache_title')}</h3>
+        <div id="cache-breakdown">${t('set.gdrive_calculating')}</div>
         <div class="cache-btn-group" style="display:flex; flex-wrap:wrap; gap:8px;">
-          <button class="btn-secondary" onclick="handleClearCache('facturas')">🧹 Facturas</button>
-          <button class="btn-secondary" onclick="handleClearCache('cotizaciones')">📋 Cotizaciones</button>
-          <button class="btn-secondary" onclick="handleClearCache('despachos')">🚚 Despachos</button>
-          <button class="btn-secondary" onclick="handleClearCache('devoluciones')">↩️ Devoluciones</button>
-          <button class="btn-secondary" onclick="handleClearCache('finanzas')">💰 Finanzas</button>
-          <button class="btn-danger" style="width:100%; justify-content:center; margin-top:4px;" onclick="handleClearCache('todo')">⚠️ Limpiar Todo</button>
+          <button class="btn-secondary" onclick="handleClearCache('facturas')">${t('set.cache_invoices')}</button>
+          <button class="btn-secondary" onclick="handleClearCache('cotizaciones')">${t('set.cache_quotes')}</button>
+          <button class="btn-secondary" onclick="handleClearCache('despachos')">${t('set.cache_dispatches')}</button>
+          <button class="btn-secondary" onclick="handleClearCache('devoluciones')">${t('set.cache_returns')}</button>
+          <button class="btn-secondary" onclick="handleClearCache('finanzas')">${t('set.cache_finance')}</button>
+          <button class="btn-danger" style="width:100%; justify-content:center; margin-top:4px;" onclick="handleClearCache('todo')">${t('set.cache_clear_all')}</button>
         </div>
       </div>
 
       <!-- ===== SUSCRIPCIÓN Y LICENCIA (ID DISPOSITIVO) ===== -->
       <div class="card card--elevated settings-section">
         <div id="settings-subscription-container">
-          <div style="font-size:0.85rem;color:var(--clr-text-muted);">Cargando...</div>
+          <div style="font-size:0.85rem;color:var(--clr-text-muted);">${t('set.gdrive_calculating')}</div>
         </div>
       </div>
 
       <!-- ===== OPCIONES AVANZADAS (tamaño similar a ID Dispositivo) ===== -->
       <div class="card card--elevated settings-section">
-        <h3 class="settings-section-title">⚙️ Opciones Avanzadas</h3>
-        <p style="font-size:0.8rem; color:var(--clr-text-muted); margin-bottom:12px;">Accede a configuraciones avanzadas de seguridad y autenticación rápida.</p>
+        <h3 class="settings-section-title">${t('set.adv_title')}</h3>
+        <p style="font-size:0.8rem; color:var(--clr-text-muted); margin-bottom:12px;">${t('set.adv_desc')}</p>
         <button class="btn-secondary" style="width:100%; justify-content:center; gap:8px; font-weight:600;" onclick="openAdvancedSettingsModal()">
-          <span>⚙️ Opciones Avanzadas</span>
+          <span>${t('set.adv_btn')}</span>
         </button>
       </div>
 
 
       <!-- ===== REGISTRO DE EMPRESA ===== -->
       <div class="card card--elevated settings-section" style="grid-column: span 2;">
-        <h3 class="settings-section-title">🏢 Registro de Empresa</h3>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+          <h3 class="settings-section-title" style="margin:0;">${t('set.company_title')}</h3>
+          ${(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true)
+            ? `<span id="company-sync-status" class="badge" style="font-size:0.76rem; padding:4px 10px; background:rgba(34,197,94,0.14); color:#4ade80; border:1px solid rgba(34,197,94,0.3);">☁️ Sincronizado en la base de datos</span>`
+            : `<span id="company-sync-status" class="badge" style="font-size:0.76rem; padding:4px 10px; background:rgba(59,130,246,0.14); color:#93c5fd; border:1px solid rgba(59,130,246,0.35);">🏢 Datos sincronizados de tu empresa</span>`
+          }
+        </div>
         
         ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) 
-          ? `<div style="background: rgba(234, 179, 8, 0.1); border: 1px solid #eab308; border-radius: var(--r-md); padding: 12px; margin-bottom: 16px; font-size: 0.85rem; color: #eab308; display: flex; align-items: center; gap: 8px;"><span>⚠️</span> <span>Estos datos son compartidos por toda la empresa. Solo el <b>Administrador</b> puede modificarlos.</span></div>` 
+          ? `<div style="background: rgba(234, 179, 8, 0.1); border: 1px solid #eab308; border-radius: var(--r-md); padding: 12px; margin-bottom: 16px; font-size: 0.85rem; color: #eab308; display: flex; align-items: center; gap: 8px;"><span>⚠️</span> <span>${t('set.company_admin_warn')}</span></div>` 
           : ''
         }
 
@@ -335,62 +385,68 @@ function renderSettingsPage(container) {
           <!-- Columna Izquierda: Formulario -->
           <div style="display:flex; flex-direction:column; gap:14px;">
             <div class="form-group">
-              <label class="form-label" for="set-company-name">Nombre de la Empresa</label>
-              <input id="set-company-name" type="text" class="form-input" placeholder="Ej: Mi Recicladora" value="${settings.companyName || ''}" onchange="saveCompanyNameSetting(this.value)" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
-              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">Aparecerá en el menú lateral y como nombre de la empresa emisora en facturas.</p>
+              <label class="form-label" for="set-company-name">${t('set.company_name_lbl')}</label>
+              <input id="set-company-name" type="text" class="form-input" placeholder="${t('set.company_name_ph')}" value="${settings.companyName || ''}" onchange="saveCompanyNameSetting(this.value)" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
+              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">${t('set.company_name_help')}</p>
             </div>
             
             <div class="form-group">
-              <label class="form-label" for="set-company-rnc">RNC de tu Compañía</label>
+              <label class="form-label" for="set-company-rnc">${t('set.company_rnc_lbl')}</label>
               <div style="display:flex; gap: 8px;">
-                <input id="set-company-rnc" type="text" class="form-input" placeholder="9 u 11 dígitos" value="${settings.companyRNC || ''}" onchange="saveCompanyRNCSetting(this.value)" style="flex:1;" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
-                <button class="btn-secondary" onclick="autoFillSettingsCompanyDGII()" style="margin:0; padding: 0 15px;" title="Buscar en DGII" type="button" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled style="opacity:0.6; cursor:not-allowed;"' : ''}>🔍</button>
-                <button class="btn-danger" onclick="clearSettingsCompanyRNC()" style="margin:0; padding: 0 12px; display:flex; align-items:center; justify-content:center; background: var(--clr-danger-soft); border-color: var(--clr-danger);" title="Eliminar RNC" type="button" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled style="opacity:0.6; cursor:not-allowed;"' : ''}>🗑</button>
+                <input id="set-company-rnc" type="text" class="form-input" placeholder="9 / 11" value="${settings.companyRNC || ''}" onchange="saveCompanyRNCSetting(this.value)" style="flex:1;" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
+                <button class="btn-secondary" onclick="autoFillSettingsCompanyDGII()" style="margin:0; padding: 0 15px;" title="DGII" type="button" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled style="opacity:0.6; cursor:not-allowed;"' : ''}>🔍</button>
+                <button class="btn-danger" onclick="clearSettingsCompanyRNC()" style="margin:0; padding: 0 12px; display:flex; align-items:center; justify-content:center; background: var(--clr-danger-soft); border-color: var(--clr-danger);" title="Clear" type="button" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled style="opacity:0.6; cursor:not-allowed;"' : ''}>🗑</button>
               </div>
-              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">Se usará en la generación de facturas (PDF).</p>
+              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">${t('set.company_rnc_help')}</p>
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="set-company-phone">Teléfono de la Empresa</label>
-              <input id="set-company-phone" type="text" class="form-input" placeholder="Ej: +1 (849) 585-0386" value="${settings.companyPhone || ''}" onchange="saveCompanyPhoneSetting(this.value)" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
-              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">Se usará en la generación de facturas (PDF).</p>
+              <label class="form-label" for="set-company-phone">${t('set.company_phone_lbl')}</label>
+              <input id="set-company-phone" type="text" class="form-input" placeholder="+1 (849) 585-0386" value="${settings.companyPhone || ''}" onchange="saveCompanyPhoneSetting(this.value)" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
+              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">${t('set.company_rnc_help')}</p>
             </div>
             
             <div class="form-group">
-              <label class="form-label" for="set-company-email">Correo Electrónico</label>
-              <input id="set-company-email" type="email" class="form-input" placeholder="Ej: contacto@empresa.com" value="${settings.companyEmail || session.email || ''}" onchange="saveCompanyEmailSetting(this.value)" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
-              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">Se usará en la generación de facturas (PDF).</p>
+              <label class="form-label" for="set-company-email">${t('set.company_email_lbl')}</label>
+              <input id="set-company-email" type="email" class="form-input" placeholder="contacto@empresa.com" value="${settings.companyEmail || session.email || ''}" onchange="saveCompanyEmailSetting(this.value)" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
+              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">${t('set.company_rnc_help')}</p>
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="set-company-address">Dirección de la Empresa</label>
-              <input id="set-company-address" type="text" class="form-input" placeholder="Ej: Calle Duarte #12, Santo Domingo" value="${settings.companyAddress || ''}" onchange="saveCompanyAddressSetting(this.value)" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
-              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">Se usará en la generación de facturas (PDF).</p>
+              <label class="form-label" for="set-company-address">${t('set.company_address_lbl')}</label>
+              <input id="set-company-address" type="text" class="form-input" placeholder="Calle Duarte #12" value="${settings.companyAddress || ''}" onchange="saveCompanyAddressSetting(this.value)" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
+              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">${t('set.company_rnc_help')}</p>
             </div>
             
             <div class="form-group">
-              <label class="form-label" for="set-company-logo">Logo de la App / Membrete (Opcional)</label>
+              <label class="form-label" for="set-company-logo">${t('set.company_logo_lbl')}</label>
               <input id="set-company-logo" type="file" accept="image/*" class="form-input" onchange="handleSettingsLogoUpload(this)" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''} />
-              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">Aparecerá en el panel lateral y en la cabecera de las facturas (PDF). Formato recomendado: PNG transparente.</p>
+              <p style="font-size:0.75rem; color:var(--clr-text-muted); margin-top:4px;">${t('set.company_logo_help')}</p>
             </div>
           </div>
           
           <!-- Columna Derecha: Vista Previa del Logo -->
-          <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; min-height: 180px; border: 1px dashed var(--clr-primary); border-radius: var(--r-md); background: var(--clr-surface-2); padding: 20px; position:relative;">
-            <div style="font-size:0.8rem; color:var(--clr-text-muted); font-weight:600; text-transform:uppercase; margin-bottom:12px; position:absolute; top:12px;">Vista Previa del Logo</div>
-            <div id="set-logo-preview-container" style="display:flex; align-items:center; justify-content:center; width:100%; height:120px; margin-top:20px;">
+          <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; min-height: 180px; border: 1px dashed var(--clr-primary); border-radius: var(--r-md); background: var(--clr-surface-2); padding: 20px; position:relative; gap:10px;">
+            <div style="font-size:0.8rem; color:var(--clr-text-muted); font-weight:600; text-transform:uppercase; position:absolute; top:12px;">${t('set.company_logo_preview')}</div>
+            <div id="set-logo-preview-container" style="display:flex; align-items:center; justify-content:center; width:100%; height:130px; margin-top:20px;">
               ${settings.companyLogo 
                 ? `<img src="${settings.companyLogo}" style="max-width: 100%; max-height: 100%; object-fit: contain;" />` 
-                : `<span style="font-size: 0.9rem; color: var(--clr-text-muted);">Sin Logo</span>`}
+                : `<span style="font-size: 0.9rem; color: var(--clr-text-muted);">${t('set.company_no_logo')}</span>`}
             </div>
+            ${(settings.companyLogo && (typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true))
+              ? `<button id="btn-remove-company-logo" type="button" class="btn-secondary" onclick="removeSettingsCompanyLogo()" style="font-size:0.78rem; padding:5px 12px; color:#f87171; border-color:rgba(248,113,113,0.4);">🗑️ Quitar Logo</button>`
+              : ''}
           </div>
         </div>
         
-        <!-- Botón Restaurar Todo -->
+        <!-- Botones Guardar en BD y Restaurar Todo -->
         ${(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) 
-          ? `<div style="display:flex; justify-content:flex-end; margin-top:20px; padding-top:15px; border-top:1px solid var(--clr-border);">
-              <button class="btn-secondary" onclick="restoreWhiteLabelToOriginal()" style="color: #ef4444; border-color: #ef4444; background: rgba(239, 68, 68, 0.05); font-weight:600; display:flex; align-items:center; gap:6px;">
-                🔄 Restaurar Todo al Original
+          ? `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-top:20px; padding-top:15px; border-top:1px solid var(--clr-border);">
+              <button id="btn-save-company-settings" type="button" class="btn-primary" onclick="saveAllCompanySettingsToCloud()" style="font-weight:700; display:flex; align-items:center; gap:6px; padding:10px 18px;">
+                💾 Guardar Datos de Empresa
+              </button>
+              <button type="button" class="btn-secondary" onclick="restoreWhiteLabelToOriginal()" style="color: #ef4444; border-color: #ef4444; background: rgba(239, 68, 68, 0.05); font-weight:600; display:flex; align-items:center; gap:6px;">
+                ${t('set.company_restore_btn')}
               </button>
             </div>`
           : ''
@@ -399,10 +455,10 @@ function renderSettingsPage(container) {
 
       <!-- ===== SOPORTE IT ===== -->
       <div class="card card--elevated settings-section" style="grid-column: span 2;">
-        <h3 class="settings-section-title">🛠️ Soporte IT</h3>
-        <p style="font-size:0.8rem; color:var(--clr-text-muted); margin-bottom:12px;">¿Tienes algún problema con la aplicación? Contáctanos para recibir ayuda.</p>
-        <button class="btn-primary" style="width:100%; justify-content:center; padding: 14px 20px; font-size: 0.95rem; font-weight:700; border-radius: 12px; border:none; background: linear-gradient(135deg, #10b981 0%, #059669 100%); color:#fff; box-shadow: 0 4px 15px rgba(16, 185, 129, 0.35); transition: all 0.25s ease; cursor:pointer;" onmouseover="this.style.transform='translateY(-2px)'; this.style.boxShadow='0 8px 22px rgba(16, 185, 129, 0.45)'" onmouseout="this.style.transform='translateY(0)'; this.style.boxShadow='0 4px 15px rgba(16, 185, 129, 0.35)'" onclick="window.location.href='soporte-it/index.html'">
-          🎧 Acceder a Soporte IT
+        <h3 class="settings-section-title">${t('set.support_title')}</h3>
+        <p style="font-size:0.8rem; color:var(--clr-text-muted); margin-bottom:12px;">${t('set.support_desc')}</p>
+        <button class="btn-primary" style="width:100%; justify-content:center; padding: 14px 20px; font-size: 0.95rem; font-weight:700; border-radius: 12px; border:none; background: linear-gradient(135deg, var(--clr-primary) 0%, var(--clr-primary-dark) 100%); color:#fff; box-shadow: 0 4px 15px var(--clr-primary-shadow, rgba(34, 197, 94, 0.35)); transition: all 0.25s ease; cursor:pointer;" onmouseover="this.style.transform='translateY(-2px)'; this.style.boxShadow='0 8px 22px var(--clr-primary-shadow, rgba(34, 197, 94, 0.45))'" onmouseout="this.style.transform='translateY(0)'; this.style.boxShadow='0 4px 15px var(--clr-primary-shadow, rgba(34, 197, 94, 0.35))'" onclick="window.location.href='soporte-it/index.html'">
+          🎧 ${t('set.support_btn')}
         </button>
       </div>
 
@@ -413,7 +469,7 @@ function renderSettingsPage(container) {
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0;">
           <div class="settings-item">
             <span class="settings-item-label">${t('set.app_name')}</span>
-            <span class="settings-item-value">Reciminsa</span>
+            <span class="settings-item-value">Reciminsa Ops</span>
           </div>
 
           <div class="settings-item">
@@ -1118,10 +1174,20 @@ window.handleClearData = handleClearData;
 function updateSidebarLabels() {
   const labels = {
     historial: t('nav.historial'),
+    bitacoras: t('nav.bitacoras'),
+    telemetria: t('nav.telemetria'),
     facturas: t('nav.facturas'),
+    nota_credito: t('nav.nota_credito'),
+    nota_debito: t('nav.nota_debito'),
+    manejo_dgii: t('nav.manejo_dgii'),
     codigos: t('nav.codigos'),
+    clientes: t('nav.clientes'),
+    empresas: t('nav.empresas'),
     ingresos: t('nav.ingresos'),
     egresos: t('nav.egresos'),
+    ecologia: t('nav.ecologia'),
+    precios: t('nav.precios'),
+    colaboradores: t('nav.colaboradores_ops'),
     ajustes: t('nav.ajustes'),
   };
   document.querySelectorAll('.sidebar-link[data-page]').forEach(link => {
@@ -1129,12 +1195,37 @@ function updateSidebarLabels() {
     const labelEl = link.querySelector('.sidebar-label');
     if (labelEl && labels[page]) labelEl.textContent = labels[page];
   });
-  // Update topbar title
+
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.getAttribute('data-i18n');
+    if (key) el.textContent = t(key);
+  });
+
+  const bottomLabels = {
+    historial: t('nav.historial'),
+    bitacoras: t('nav.bitacoras_short'),
+    telemetria: t('nav.telemetria_short'),
+    facturas: t('nav.facturas_short'),
+    ingresos: t('nav.ingresos_short'),
+  };
+  document.querySelectorAll('.bottom-nav-item[data-page]').forEach(item => {
+    const page = item.getAttribute('data-page');
+    const labelEl = item.querySelector('.bottom-nav-label');
+    if (labelEl && bottomLabels[page]) labelEl.textContent = bottomLabels[page];
+  });
+
+  // Update topbar title and date
   const topTitle = document.getElementById('topbar-title');
-  const curPage = document.querySelector('.sidebar-link.active')?.getAttribute('data-page');
+  const curPage = (typeof getCurrentPage === 'function' && getCurrentPage()) || document.querySelector('.sidebar-link.active')?.getAttribute('data-page');
   if (topTitle && curPage) {
-    const pageKey = `page.${curPage}`;
-    topTitle.textContent = t(pageKey);
+    const mappedKey = (typeof PAGE_TITLE_KEYS !== 'undefined' && PAGE_TITLE_KEYS[curPage]) ? PAGE_TITLE_KEYS[curPage] : `page.${curPage}`;
+    topTitle.textContent = t(mappedKey);
+  }
+  if (typeof setTopbarDate === 'function') {
+    setTopbarDate();
+  }
+  if (typeof updateQuickLangUI === 'function') {
+    updateQuickLangUI((getSettings().language) || 'es');
   }
 }
 // ---- Inline account name editor ----
@@ -1203,11 +1294,11 @@ async function handleInstallApp() {
 }
 
 
-function handleImportExcel(input) {
+async function handleImportExcel(input) {
   const file = input.files[0];
   if (!file) return;
-  
-  if (confirm('¿Importar datos desde este archivo? Los datos actuales de ingresos, egresos y facturas podrían ser sobrescritos.')) {
+
+  if (await window.AppDialog.confirm('¿Importar datos desde este archivo? Los datos actuales de ingresos, egresos y facturas podrían ser sobrescritos.', 'Importar Excel')) {
     importExcelData(file);
   }
   // Reset input so the same file can be uploaded again if needed
@@ -1325,20 +1416,29 @@ async function updateFamilyMembersDOM(familyId, myAccountId) {
       return;
     }
     
-    // Load companyAdmins list from shared settings
+    // Load companyAdmins & founderId from shared settings
     let sharedAdmins = [];
+    let sharedFounderId = null;
     try {
       const sharedKey = typeof userKey === 'function' ? userKey('recim_company_shared_settings') : 'recim_company_shared_settings';
       const shared = JSON.parse(localStorage.getItem(sharedKey) || '{}');
       sharedAdmins = shared.companyAdmins || [];
+      sharedFounderId = shared.companyFounderId || null;
+      if (!companyAdminId && sharedFounderId) {
+        companyAdminId = sharedFounderId;
+        localStorage.setItem(userKey('recim_company_admin'), String(sharedFounderId));
+      }
     } catch(e){}
+
+    let localSession = {};
+    try { localSession = JSON.parse(localStorage.getItem('recim_session') || '{}'); } catch (_) {}
 
     const myIsAdmin = typeof isCurrentUserAdminOrFounder === 'function' && isCurrentUserAdminOrFounder();
     listContainer.innerHTML = members.map(m => {
       const isMe = m.accountId === myAccountId;
       const cName = m.name ? m.name.split(' | ')[0].trim() : 'Usuario';
       const initial = (m.avatar || cName || 'U')[0].toUpperCase();
-      const isFounder = m.role === 'ceo' || m.role === 'master' || m.accountId === companyAdminId;
+      const isFounder = m.role === 'ceo' || m.role === 'master' || m.accountId === companyAdminId || (sharedFounderId && m.accountId === sharedFounderId) || (isMe && (localSession.role === 'ceo' || localSession.role === 'master'));
       const isMemberAdmin = isFounder || sharedAdmins.includes(m.accountId);
       const canManageAdmin = !isMe && myIsAdmin && !isFounder;
       const showKick = !isMe && myIsAdmin && !isFounder; // solo admins pueden eliminar, no se puede eliminar al creador ni a sí mismo
@@ -1346,26 +1446,27 @@ async function updateFamilyMembersDOM(familyId, myAccountId) {
       return `
         <div style="display:flex; align-items:center; gap:10px; padding:8px 12px; background:var(--clr-surface-2); border:1px solid ${isFounder ? 'rgba(251, 191, 36, 0.4)' : 'var(--clr-border)'}; border-radius:var(--r-md);">
           <div style="width:32px; height:32px; border-radius:50%; background:${isFounder ? 'linear-gradient(135deg, #f59e0b, #fbbf24)' : 'var(--clr-primary)'}; color:${isFounder ? '#000' : '#fff'}; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:0.85rem; flex-shrink:0; box-shadow: ${isFounder ? '0 0 10px rgba(251,191,36,0.5)' : '0 2px 5px rgba(0,0,0,0.1)'};">
-            ${initial}
+            ${escapeSettingHtml(initial)}
           </div>
           <div style="flex:1; min-width:0;">
-            <div style="font-size:0.84rem; font-weight:600; color:var(--clr-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:6px;">
-              <span style="${isFounder ? 'color:#fbbf24; font-weight:700; text-shadow:0 0 10px rgba(251,191,36,0.4);' : ''}">${cName}</span>
-              ${(!isFounder && isMemberAdmin) ? `<span class="badge badge--blue" style="padding:2px 6px; font-size:0.65rem; font-weight:normal; border-radius:4px; background:#10b981; color:#fff;">Admin</span>` : ''}
-              ${isMe ? `<span class="badge badge--green" style="padding:2px 6px; font-size:0.65rem; font-weight:normal; border-radius:4px;">Tú</span>` : ''}
+            <div style="font-size:0.84rem; font-weight:600; color:var(--clr-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <span style="${isFounder ? 'color:#fbbf24; font-weight:700; text-shadow:0 0 10px rgba(251,191,36,0.4);' : ''}">${escapeSettingHtml(cName)}</span>
+              ${isFounder ? `<span class="badge" style="padding:2px 6px; font-size:0.65rem; font-weight:700; border-radius:4px; background:linear-gradient(135deg,#f59e0b,#fbbf24); color:#000;">${t('set.share_member_ceo')}</span>` : ''}
+              ${(!isFounder && isMemberAdmin) ? `<span class="badge badge--blue" style="padding:2px 6px; font-size:0.65rem; font-weight:normal; border-radius:4px; background:var(--clr-primary); color:#fff;">${t('set.share_member_admin')}</span>` : ''}
+              ${isMe ? `<span class="badge badge--green" style="padding:2px 6px; font-size:0.65rem; font-weight:normal; border-radius:4px;">${t('set.share_member_you')}</span>` : ''}
             </div>
             <div style="font-size:0.74rem; color:var(--clr-text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-              ${m.email || '—'}
+              ${escapeSettingHtml(m.email || '—')}
             </div>
           </div>
           <div style="display:flex; gap:6px; flex-shrink:0;">
             ${canManageAdmin ? `
-              <button class="btn-secondary" style="padding:4px 8px; font-size:0.72rem; margin:0; line-height:1; display:flex; align-items:center; gap:4px; font-weight:bold;" onclick="toggleMemberAdminRole('${m.accountId}', ${isMemberAdmin})">
+              <button type="button" class="btn-secondary" data-toggle-admin-id="${escapeSettingHtml(m.accountId)}" data-toggle-admin-current="${isMemberAdmin ? '1' : '0'}" style="padding:4px 8px; font-size:0.72rem; margin:0; line-height:1; display:flex; align-items:center; gap:4px; font-weight:bold;">
                 ${isMemberAdmin ? '🛡️ Quitar Admin' : '🛡️ Hacer Admin'}
               </button>
             ` : ''}
             ${showKick ? `
-              <button class="btn-danger" style="padding:4px 8px; font-size:0.72rem; margin:0; line-height:1; display:flex; align-items:center; gap:4px; font-weight:bold;" onclick="kickFamilyMember('${m.accountId}', '${cName.replace(/'/g, "\\'")}')">
+              <button type="button" class="btn-danger" data-kick-id="${escapeSettingHtml(m.accountId)}" data-kick-name="${escapeSettingHtml(cName)}" style="padding:4px 8px; font-size:0.72rem; margin:0; line-height:1; display:flex; align-items:center; gap:4px; font-weight:bold;">
                 🗑️ Eliminar
               </button>
             ` : ''}
@@ -1373,6 +1474,17 @@ async function updateFamilyMembersDOM(familyId, myAccountId) {
         </div>
       `;
     }).join('');
+    listContainer.onclick = (e) => {
+      const kickBtn = e.target.closest('button[data-kick-id]');
+      if (kickBtn) {
+        kickFamilyMember(kickBtn.getAttribute('data-kick-id'), kickBtn.getAttribute('data-kick-name') || 'Usuario');
+        return;
+      }
+      const adminBtn = e.target.closest('button[data-toggle-admin-id]');
+      if (adminBtn) {
+        toggleMemberAdminRole(adminBtn.getAttribute('data-toggle-admin-id'), adminBtn.getAttribute('data-toggle-admin-current') === '1');
+      }
+    };
   };
 
   // Fetch members from Supabase in real-time
@@ -1390,8 +1502,24 @@ async function updateFamilyMembersDOM(familyId, myAccountId) {
         name: m.name,
         email: m.email,
         avatar: m.avatar,
-        familyId: m.family_id
+        familyId: m.family_id,
+        role: m.role
       }));
+
+      // Sync founder/CEO role into local session if Supabase confirms it
+      const meCloud = members.find(m => m.accountId === myAccountId);
+      if (meCloud && (meCloud.role === 'ceo' || meCloud.role === 'master')) {
+        const s = JSON.parse(localStorage.getItem('recim_session') || '{}');
+        if (s.role !== meCloud.role) {
+          s.role = meCloud.role;
+          if (typeof calculateSecureChecksum === 'function') {
+            s.signature = calculateSecureChecksum(s.accountId, s.email, s.familyId);
+          }
+          localStorage.setItem('recim_session', JSON.stringify(s));
+        }
+        const destroyBtn = document.getElementById('btn-destroy-family');
+        if (destroyBtn) destroyBtn.style.display = 'flex';
+      }
 
       renderList(members);
     } catch (err) {
@@ -1409,7 +1537,7 @@ async function kickFamilyMember(memberAccountId, memberName) {
     showToast('❌ Solo el administrador puede eliminar miembros de la empresa', 'error');
     return;
   }
-  if (!confirm(`¿Eliminar a ${memberName} de la empresa? Perderá acceso a los datos compartidos.`)) return;
+  if (!(await window.AppDialog.confirm(`¿Eliminar a ${memberName} de la empresa? Perderá acceso a los datos compartidos.`, 'Eliminar Miembro'))) return;
 
   if (isSupabaseActive && supabaseClient) {
     try {
@@ -1471,37 +1599,68 @@ async function toggleMemberAdminRole(memberAccountId, isCurrentAdmin) {
 }
 window.toggleMemberAdminRole = toggleMemberAdminRole;
 
+function isCurrentUserCompanyFounder(sessionObj) {
+  const session = sessionObj || JSON.parse(localStorage.getItem('recim_session') || '{}');
+  if (!session || !session.familyId) return false;
+  let companyAdminId = localStorage.getItem(userKey('recim_company_admin'));
+  if (companyAdminId && companyAdminId.startsWith('"') && companyAdminId.endsWith('"')) {
+    try { companyAdminId = JSON.parse(companyAdminId); } catch (_) {}
+  }
+  if (session.role === 'ceo' || session.role === 'master' || session.isMaster === true) return true;
+  if (companyAdminId && session.accountId && String(companyAdminId) === String(session.accountId)) return true;
+  return false;
+}
+window.isCurrentUserCompanyFounder = isCurrentUserCompanyFounder;
+
+function purgeFamilyLocalStorageKeys(familyId) {
+  if (!familyId) return;
+  const suffix = `_family_${familyId}`;
+  Object.keys(localStorage).forEach(k => {
+    if (k.endsWith(suffix)) {
+      localStorage.removeItem(k);
+    }
+  });
+}
+window.purgeFamilyLocalStorageKeys = purgeFamilyLocalStorageKeys;
+
 function renderFamilySection() {
   const container = document.getElementById('settings-family-container');
   if (!container) return;
 
   const session = JSON.parse(localStorage.getItem('recim_session') || '{}');
   const familyId = session.familyId;
+  const isFounder = isCurrentUserCompanyFounder(session);
 
   if (familyId) {
     container.innerHTML = `
       <div style="display:flex; flex-direction:column; gap:12px;">
         <p style="font-size:0.8rem; color:var(--clr-text-muted);">
-          Actualmente estás en una empresa compartida. Tu base de datos está sincronizada y compartida en tiempo real con todos los miembros de este grupo.
+          ${t('set.share_desc')}
         </p>
         <div style="padding:12px; background:var(--clr-surface-2); border:1px solid var(--clr-border); border-radius:var(--r-md); display:flex; flex-direction:column; gap:8px;">
-          <div style="font-size:0.75rem; color:var(--clr-text-muted); font-weight:600; text-transform:uppercase; letter-spacing:0.05em;">Código de tu Empresa</div>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <span id="family-code-text" style="font-family:monospace; font-size:1.25rem; font-weight:700; color:var(--clr-primary); letter-spacing:0.1em;">${familyId}</span>
-            <button class="btn-secondary" style="padding:4px 8px; font-size:0.75rem;" onclick="copyFamilyCode()">📋 Copiar</button>
+          <div style="font-size:0.75rem; color:var(--clr-text-muted); font-weight:600; text-transform:uppercase; letter-spacing:0.05em;">${t('set.share_code_lbl')}</div>
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+            <span id="family-code-text" style="font-family:monospace; font-size:clamp(0.95rem, 3.8vw, 1.2rem); font-weight:700; color:var(--clr-primary); letter-spacing:0.08em; min-width:0; word-break:break-all;">${familyId}</span>
+            <button class="btn-secondary" style="padding:5px 10px; font-size:0.75rem; flex-shrink:0;" onclick="copyFamilyCode()">${t('set.share_copy_btn')}</button>
           </div>
         </div>
 
         <div style="margin-top:8px; border-top:1px solid var(--clr-border); padding-top:12px;">
-          <div style="font-size:0.75rem; color:var(--clr-text-muted); font-weight:600; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:8px;">Miembros de la Empresa</div>
+          <div style="font-size:0.75rem; color:var(--clr-text-muted); font-weight:600; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:8px;">${t('set.share_members_lbl')}</div>
           <div id="family-members-list" style="display:flex; flex-direction:column; gap:8px;">
-            <div style="font-size:0.8rem; color:var(--clr-text-muted);">Cargando miembros...</div>
+            <div style="font-size:0.8rem; color:var(--clr-text-muted);">${t('set.share_loading_members')}</div>
           </div>
         </div>
         
         <button class="btn-danger" style="width:100%; justify-content:center; margin-top:8px;" onclick="handleLeaveFamily()">
-          🚪 Salir de la Empresa
+          ${t('set.share_leave_btn')}
         </button>
+
+        ${isFounder ? `
+          <button id="btn-destroy-family" class="btn-danger" style="width:100%; justify-content:center; background:linear-gradient(135deg, #991b1b, #7f1d1d); border-color:#ef4444;" onclick="handleDestroyFamily()">
+            ${t('set.share_destroy_btn')}
+          </button>
+        ` : ''}
       </div>
     `;
 
@@ -1510,27 +1669,27 @@ function renderFamilySection() {
     container.innerHTML = `
       <div style="display:flex; flex-direction:column; gap:12px;">
         <p style="font-size:0.8rem; color:var(--clr-text-muted);">
-          Crea una empresa para compartir tu base de datos con otros miembros, o únete a una empresa existente usando su código de 10 dígitos.
+          ${t('set.share_no_family_desc')}
         </p>
         
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:4px;">
           <button class="btn-primary" style="justify-content:center; font-size:0.85rem;" onclick="handleCreateFamily()">
-            ➕ Crear Empresa
+            ${t('set.share_create_btn')}
           </button>
           <button class="btn-secondary" style="justify-content:center; font-size:0.85rem;" onclick="showJoinFamilyInput()">
-            🔑 Unirse a Empresa
+            ${t('set.share_join_btn')}
           </button>
         </div>
         
         <div id="join-family-box" style="display:none; margin-top:8px; padding-top:12px; border-top:1px solid var(--clr-border);">
           <div class="form-group" style="margin-bottom:8px;">
-            <label class="form-label" style="font-size:0.75rem;">Código de Empresa (10 dígitos)</label>
+            <label class="form-label" style="font-size:0.75rem;">${t('set.share_join_code_lbl')}</label>
             <input id="join-family-code-input" type="text" class="form-input" placeholder="Ej: 1234567890" maxlength="10" 
                    oninput="this.value = this.value.replace(/[^0-9]/g, '')" />
           </div>
           <div style="display:flex; gap:8px;">
-            <button class="btn-primary" style="flex:1; justify-content:center; padding:6px 12px; font-size:0.82rem;" onclick="submitJoinFamily()">Unirse</button>
-            <button class="btn-secondary" style="padding:6px 12px; font-size:0.82rem;" onclick="hideJoinFamilyInput()">Cancelar</button>
+            <button class="btn-primary" style="flex:1; justify-content:center; padding:6px 12px; font-size:0.82rem;" onclick="submitJoinFamily()">${t('set.share_join_submit_btn')}</button>
+            <button class="btn-secondary" style="padding:6px 12px; font-size:0.82rem;" onclick="hideJoinFamilyInput()">${t('btn.cancel')}</button>
           </div>
         </div>
       </div>
@@ -1542,52 +1701,34 @@ function copyFamilyCode() {
   const codeEl = document.getElementById('family-code-text');
   if (!codeEl) return;
   navigator.clipboard.writeText(codeEl.textContent).then(() => {
-    showToast('📋 Código copiado al portapapeles', 'success');
+    showToast(t('toast.family_code_copied'), 'success');
   }).catch(() => {
-    showToast('❌ No se pudo copiar automáticamente', 'error');
+    showToast(t('toast.family_copy_failed'), 'error');
   });
 }
 
 async function handleCreateFamily() {
-  if (!confirm('¿Estás seguro de que deseas crear una empresa? Compartirás tu base de datos actual.')) return;
+  if (!(await window.AppDialog.confirm(t('confirm.create_family'), t('set.share_create_btn')))) return;
 
   let code = '';
-  // Generate random 10 digit code
   for (let i = 0; i < 10; i++) {
     code += Math.floor(Math.random() * 10);
   }
 
   const session = JSON.parse(localStorage.getItem('recim_session') || '{}');
-  session.familyId = code;
-  if (typeof calculateSecureChecksum === 'function') {
-    session.signature = calculateSecureChecksum(session.accountId, session.email, code);
-  }
-  localStorage.setItem('recim_session', JSON.stringify(session));
-  localStorage.setItem(userKey('recim_company_id'), code);
 
-  // Sincronizar en la nube (Supabase)
+  // 1. Sincronizar en la nube (Supabase) PRIMERO antes de mutar estado local
   if (isSupabaseActive && supabaseClient) {
     try {
       showToast('📡 Registrando empresa y asignando rol CEO...', 'info');
       
-      // 1. Guardar family_id y asignar rol de CEO en la tabla profiles del creador
-      let { error: profileError } = await supabaseClient
+      const { error: profileError } = await supabaseClient
         .from('profiles')
-        .update({ family_id: code, role: 'ceo' })
+        .update({ family_id: code })
         .eq('id', session.accountId);
-
-      if (profileError && (profileError.code === 'PGRST204' || (profileError.message && profileError.message.includes('role')))) {
-        console.warn("⚠️ Columna 'role' no disponible en Supabase cache. Reintentando solo con family_id...");
-        const { error: retryError } = await supabaseClient
-          .from('profiles')
-          .update({ family_id: code })
-          .eq('id', session.accountId);
-        profileError = retryError;
-      }
 
       if (profileError) throw profileError;
       
-      // 2. Copiar los datos actuales a la ruta de la familia en Supabase user_data
       const { data: currentData, error: dataError } = await supabaseClient
         .from('user_data')
         .select('data')
@@ -1596,16 +1737,35 @@ async function handleCreateFamily() {
 
       if (dataError) throw dataError;
 
-      if (currentData && currentData.data) {
-        const { error: upsertError } = await supabaseClient
-          .from('user_data')
-          .upsert({
-            id: `family_${code}`,
-            data: currentData.data,
-            updated_at: new Date().toISOString()
-          });
-        if (upsertError) throw upsertError;
-      }
+      const existingShared = (currentData && currentData.data && currentData.data.recim_company_shared_settings) || {};
+      const localBrand = typeof getSettings === 'function' ? getSettings() : {};
+      const existingAdmins = Array.isArray(existingShared.companyAdmins) ? existingShared.companyAdmins : [];
+      const companySharedMeta = {
+        ...existingShared,
+        companyName: existingShared.companyName || localBrand.companyName || '',
+        companyRNC: existingShared.companyRNC || localBrand.companyRNC || '',
+        companyPhone: existingShared.companyPhone || localBrand.companyPhone || '',
+        companyEmail: existingShared.companyEmail || localBrand.companyEmail || '',
+        companyAddress: existingShared.companyAddress || localBrand.companyAddress || '',
+        companyLogo: existingShared.companyLogo || localBrand.companyLogo || '',
+        _updatedAt: new Date().toISOString(),
+        companyFounderId: session.accountId,
+        companyAdmins: existingAdmins.includes(session.accountId) ? existingAdmins : [...existingAdmins, session.accountId]
+      };
+      const mergedFamilyPayload = {
+        ...(currentData && currentData.data ? currentData.data : {}),
+        recim_company_id: code,
+        recim_company_admin: session.accountId,
+        recim_company_shared_settings: companySharedMeta
+      };
+      const { error: upsertError } = await supabaseClient
+        .from('user_data')
+        .upsert({
+          id: `family_${code}`,
+          data: mergedFamilyPayload,
+          updated_at: new Date().toISOString()
+        });
+      if (upsertError) throw upsertError;
       
       console.log('Empresa creada y datos migrados.');
     } catch (err) {
@@ -1615,8 +1775,49 @@ async function handleCreateFamily() {
     }
   }
 
+  session.familyId = code;
+  session.role = 'ceo';
+  if (typeof calculateSecureChecksum === 'function') {
+    session.signature = calculateSecureChecksum(session.accountId, session.email, code);
+  }
+  localStorage.setItem('recim_session', JSON.stringify(session));
+  localStorage.setItem(userKey('recim_company_id'), code);
+  if (session.accountId) {
+    localStorage.setItem(userKey('recim_company_admin'), session.accountId);
+    try {
+      const sharedKey = userKey('recim_company_shared_settings');
+      const curShared = JSON.parse(localStorage.getItem(sharedKey) || '{}');
+      const curAdmins = Array.isArray(curShared.companyAdmins) ? curShared.companyAdmins : [];
+      curShared.companyFounderId = session.accountId;
+      if (!curAdmins.includes(session.accountId)) curAdmins.push(session.accountId);
+      curShared.companyAdmins = curAdmins;
+      localStorage.setItem(sharedKey, JSON.stringify(curShared));
+    } catch (_) {}
+  }
+
+  // Registrar/activar empresa en Ops Gateway (/api/v1/ops/company-status)
+  try {
+    await fetch('/api/v1/ops/company-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        db_id: `family_${code}`,
+        family_id: code,
+        empresa_id: Number(code),
+        nombre: (typeof getSettings === 'function' && getSettings().companyName) || session.name || `Empresa ${code}`,
+        activo: true
+      })
+    });
+  } catch (_) {}
+
+  if (typeof applyModuleVisibility === 'function') {
+    applyModuleVisibility();
+  }
   showToast('🏢 ¡Empresa creada exitosamente!', 'success');
   renderFamilySection();
+  if (typeof rerenderCurrentPage === 'function' && typeof getCurrentPage === 'function' && getCurrentPage() === 'ajustes') {
+    rerenderCurrentPage();
+  }
 }
 
 function showJoinFamilyInput() {
@@ -1667,6 +1868,7 @@ async function submitJoinFamily() {
       if (updateError) throw updateError;
 
       session.familyId = code;
+      session.role = 'member';
       if (typeof calculateSecureChecksum === 'function') {
         session.signature = calculateSecureChecksum(session.accountId, session.email, code);
       }
@@ -1679,7 +1881,9 @@ async function submitJoinFamily() {
         'recim_material_codes',
         'recim_clients',
         'recim_ingresos',
-        'recim_egresos'
+        'recim_egresos',
+        'recim_collaborators',
+        'recim_company_shared_settings'
       ];
       keysToRemove.forEach(k => localStorage.removeItem(userKey(k)));
 
@@ -1687,9 +1891,21 @@ async function submitJoinFamily() {
       if (window.syncPullData) {
         await window.syncPullData(`family_${code}`);
       }
+      if (typeof applySettings === 'function') {
+        applySettings();
+      }
+      if (typeof updateSidebarLabels === 'function') {
+        updateSidebarLabels();
+      }
+      if (typeof applyModuleVisibility === 'function') {
+        applyModuleVisibility();
+      }
 
-      showToast('🏢 ¡Te has unido a la empresa exitosamente!', 'success');
+      showToast(t('toast.join_success'), 'success');
       renderFamilySection();
+      try {
+        if (typeof rerenderCurrentPage === 'function') rerenderCurrentPage();
+      } catch (_) {}
     } catch (err) {
       console.error("Error al unirse a la empresa:", err);
       showToast('❌ Error al conectar con el servidor', 'error');
@@ -1700,35 +1916,19 @@ async function submitJoinFamily() {
 }
 
 async function handleLeaveFamily() {
-  if (!confirm('¿Estás seguro de que deseas salir de la empresa? Perderás acceso a la base de datos compartida y volverás a tu base de datos privada.')) return;
+  if (!(await window.AppDialog.confirm(t('confirm.leave_family'), t('set.share_leave_btn')))) return;
 
   const session = JSON.parse(localStorage.getItem('recim_session') || '{}');
   const oldFamilyId = session.familyId;
-  session.familyId = null;
-  if (typeof calculateSecureChecksum === 'function') {
-    session.signature = calculateSecureChecksum(session.accountId, session.email, null);
-  }
-  localStorage.setItem('recim_session', JSON.stringify(session));
-  localStorage.removeItem(userKey('recim_company_id'));
 
-  // 1. Sincronizar salida con la nube (Supabase) PRIMERO
+  // 1. Sincronizar salida con la nube (Supabase) PRIMERO sin mutar localStorage antes
   if (isSupabaseActive && supabaseClient) {
     try {
       showToast('📡 Saliendo de la empresa...', 'info');
-      const newRole = session.role === 'master' ? 'master' : 'colaborador';
-      let { error } = await supabaseClient
+      const { error } = await supabaseClient
         .from('profiles')
-        .update({ family_id: null, role: newRole })
+        .update({ family_id: null })
         .eq('id', session.accountId);
-      
-      if (error && (error.code === 'PGRST204' || (error.message && error.message.includes('role')))) {
-        console.warn("⚠️ Columna 'role' no disponible en Supabase cache. Reintentando solo con family_id...");
-        const { error: retryError } = await supabaseClient
-          .from('profiles')
-          .update({ family_id: null })
-          .eq('id', session.accountId);
-        error = retryError;
-      }
 
       if (error) {
         console.error("Error al actualizar usuario en Supabase:", error);
@@ -1742,21 +1942,8 @@ async function handleLeaveFamily() {
     }
   }
 
-  // 2. Limpiar llaves locales de la empresa antigua ANTES de cambiar session.familyId
-  if (oldFamilyId) {
-    const familyKeysToRemove = [
-      `recim_company_id_family_${oldFamilyId}`,
-      `recim_company_admin_family_${oldFamilyId}`,
-      `recim_company_shared_settings_family_${oldFamilyId}`,
-      `recim_invoices_family_${oldFamilyId}`,
-      `recim_material_codes_family_${oldFamilyId}`,
-      `recim_clients_family_${oldFamilyId}`,
-      `recim_ingresos_family_${oldFamilyId}`,
-      `recim_egresos_family_${oldFamilyId}`,
-      `recim_collaborators_family_${oldFamilyId}`
-    ];
-    familyKeysToRemove.forEach(k => localStorage.removeItem(k));
-  }
+  // 2. Limpiar TODAS las llaves locales de la empresa antigua dinámicamente
+  purgeFamilyLocalStorageKeys(oldFamilyId);
   localStorage.removeItem(`recim_company_id_${session.accountId}`);
 
   // 3. Actualizar la sesión local a privada (familyId = null)
@@ -1775,13 +1962,20 @@ async function handleLeaveFamily() {
     'recim_material_codes',
     'recim_clients',
     'recim_ingresos',
-    'recim_egresos'
+    'recim_egresos',
+    'recim_collaborators'
   ];
   privateKeys.forEach(k => localStorage.removeItem(userKey(k)));
 
   // 5. Descargar datos privados del usuario desde Supabase
   if (window.syncPullData) {
     await window.syncPullData(session.accountId);
+  }
+  if (typeof applySettings === 'function') {
+    applySettings();
+  }
+  if (typeof applyModuleVisibility === 'function') {
+    applyModuleVisibility();
   }
 
   showToast('👋 Has salido de la empresa exitosamente', 'success');
@@ -1795,67 +1989,379 @@ async function handleLeaveFamily() {
   } catch (_) {}
 }
 
+async function handleDestroyFamily() {
+  const session = JSON.parse(localStorage.getItem('recim_session') || '{}');
+  const oldFamilyId = session.familyId;
+  if (!oldFamilyId) return;
+
+  if (!isCurrentUserCompanyFounder(session)) {
+    showToast(t('toast.only_founder_destroy'), 'error');
+    return;
+  }
+
+  if (!(await window.AppDialog.confirm(t('confirm.destroy_family'), t('set.share_destroy_btn')))) return;
+
+  let rlsWarn = false;
+
+  if (isSupabaseActive && supabaseClient) {
+    try {
+      showToast(t('toast.destroying_family'), 'info');
+
+      // 1. Limpiar family_id de todos los miembros de la empresa en profiles
+      let { error: bulkErr } = await supabaseClient
+        .from('profiles')
+        .update({ family_id: null })
+        .eq('family_id', oldFamilyId);
+
+      if (bulkErr) {
+        console.warn('Error en actualización masiva de profiles (posible RLS):', bulkErr);
+        rlsWarn = true;
+      }
+
+      // Verificar si quedaron otros miembros con ese family_id (bloqueo RLS)
+      try {
+        const { data: remaining } = await supabaseClient
+          .from('profiles')
+          .select('id')
+          .eq('family_id', oldFamilyId);
+
+        if (Array.isArray(remaining) && remaining.length > 0) {
+          const othersRemaining = remaining.some(r => r.id !== session.accountId);
+          if (othersRemaining) rlsWarn = true;
+        }
+      } catch (_) {}
+
+      // Asegurar la desvinculación del propio creador/CEO
+      const { error: selfErr } = await supabaseClient
+        .from('profiles')
+        .update({ family_id: null })
+        .eq('id', session.accountId);
+
+      if (selfErr) throw selfErr;
+
+      // 2. Eliminar o limpiar family_${code} en user_data
+      try {
+        const { error: delDataErr } = await supabaseClient
+          .from('user_data')
+          .delete()
+          .eq('id', `family_${oldFamilyId}`);
+
+        if (delDataErr) {
+          const { error: clearDataErr } = await supabaseClient
+            .from('user_data')
+            .upsert({
+              id: `family_${oldFamilyId}`,
+              data: {},
+              updated_at: new Date().toISOString()
+            });
+          if (clearDataErr) rlsWarn = true;
+        }
+      } catch (_) {
+        rlsWarn = true;
+      }
+    } catch (err) {
+      console.error('Error al destruir empresa en Supabase:', err);
+      showToast(t('toast.destroy_family_error'), 'error');
+      return;
+    }
+  }
+
+  // 2.b Desactivar empresa y revocar dispositivos móviles de campo en Ops Gateway
+  try {
+    await fetch('/api/v1/ops/company-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        db_id: `family_${oldFamilyId}`,
+        family_id: oldFamilyId,
+        empresa_id: Number(oldFamilyId),
+        activo: false,
+        destroy: true
+      })
+    });
+  } catch (_) {}
+
+  // 3. Purgar TODAS las llaves locales de la empresa destruida
+  purgeFamilyLocalStorageKeys(oldFamilyId);
+  localStorage.removeItem(`recim_company_id_${session.accountId}`);
+  localStorage.removeItem(`recim_company_admin_${session.accountId}`);
+
+  // 4. Restaurar sesión privada del usuario
+  session.familyId = null;
+  session.role = (session.role === 'master') ? 'master' : 'colaborador';
+  if (typeof calculateSecureChecksum === 'function') {
+    session.signature = calculateSecureChecksum(session.accountId, session.email, null);
+  }
+  localStorage.setItem('recim_session', JSON.stringify(session));
+
+  // 5. Re-descargar datos personales del usuario
+  const privateKeys = [
+    'recim_invoices',
+    'recim_material_codes',
+    'recim_clients',
+    'recim_ingresos',
+    'recim_egresos',
+    'recim_collaborators'
+  ];
+  privateKeys.forEach(k => localStorage.removeItem(userKey(k)));
+
+  if (window.syncPullData) {
+    await window.syncPullData(session.accountId);
+  }
+  if (typeof applySettings === 'function') {
+    applySettings();
+  }
+  if (typeof applyModuleVisibility === 'function') {
+    applyModuleVisibility();
+  }
+
+  showToast(rlsWarn ? t('toast.destroy_family_rls_warn') : t('toast.destroy_family_success'), rlsWarn ? 'warning' : 'success');
+  renderFamilySection();
+  try {
+    if (typeof rerenderCurrentPage === 'function') {
+      rerenderCurrentPage();
+    }
+  } catch (_) {}
+}
+window.handleDestroyFamily = handleDestroyFamily;
+
 // ---- White Label settings handlers ----
-function saveSharedCompanySetting(key, value) {
+let _companySettingsSyncTimer = null;
+
+function setCompanySyncStatusBadge(state, detail = '') {
+  const el = document.getElementById('company-sync-status');
+  if (!el) return;
+  if (state === 'saving') {
+    el.textContent = '⏳ Guardando en la base de datos...';
+    el.style.background = 'rgba(59, 130, 246, 0.16)';
+    el.style.color = '#93c5fd';
+    el.style.borderColor = 'rgba(59, 130, 246, 0.35)';
+  } else if (state === 'saved') {
+    el.textContent = '☁️ Guardado en la base de datos';
+    el.style.background = 'rgba(34, 197, 94, 0.14)';
+    el.style.color = '#4ade80';
+    el.style.borderColor = 'rgba(34, 197, 94, 0.35)';
+  } else if (state === 'error') {
+    el.textContent = detail ? `⚠️ ${detail}` : '⚠️ Guardado local (sin conexión a BD)';
+    el.style.background = 'rgba(245, 158, 11, 0.16)';
+    el.style.color = '#fbbf24';
+    el.style.borderColor = 'rgba(245, 158, 11, 0.4)';
+  }
+}
+
+function scheduleCompanySettingsCloudPush(immediate = false) {
+  if (_companySettingsSyncTimer) clearTimeout(_companySettingsSyncTimer);
+  const run = async () => {
+    setCompanySyncStatusBadge('saving');
+    if (typeof window.syncPushCompanySettings === 'function') {
+      const res = await window.syncPushCompanySettings(true);
+      if (res && res.ok) {
+        setCompanySyncStatusBadge('saved');
+      } else {
+        setCompanySyncStatusBadge('error', res?.error ? 'Error al guardar en BD' : '');
+      }
+      return res;
+    } else if (typeof window.forceSync === 'function') {
+      const ok = await window.forceSync();
+      setCompanySyncStatusBadge(ok ? 'saved' : 'error');
+      return { ok: !!ok };
+    }
+    return { ok: false };
+  };
+  if (immediate) return run();
+  setCompanySyncStatusBadge('saving');
+  _companySettingsSyncTimer = setTimeout(run, 300);
+  return Promise.resolve({ ok: true, pending: true });
+}
+
+function saveSharedCompanySetting(key, value, options = {}) {
   try {
     const sharedKey = typeof userKey === 'function' ? userKey('recim_company_shared_settings') : 'recim_company_shared_settings';
     const shared = JSON.parse(localStorage.getItem(sharedKey) || '{}');
     shared[key] = value;
+    const nowIso = new Date().toISOString();
+    shared._updatedAt = nowIso;
+    if (options && options.isReset) {
+      shared._explicitResetAt = nowIso;
+    }
     localStorage.setItem(sharedKey, JSON.stringify(shared));
-    
-    // Dispatch standard storage event to trigger sync
-    window.dispatchEvent(new StorageEvent('storage', {
-      key: sharedKey,
-      newValue: JSON.stringify(shared)
-    }));
-  } catch(e) {
+
+    try {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: sharedKey,
+        newValue: JSON.stringify(shared)
+      }));
+    } catch (_) {}
+
+    if (!options.skipCloud) {
+      return scheduleCompanySettingsCloudPush(!!options.immediate);
+    }
+  } catch (e) {
     console.error("Error saving shared company setting:", e);
+    if (e && e.name === 'QuotaExceededError') {
+      showToast('⚠️ Espacio local lleno: intenta con un logo más ligero', 'warning');
+    }
   }
+}
+
+function compressCompanyLogoFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer el archivo de imagen'));
+    reader.onload = (ev) => {
+      const rawDataUrl = ev.target.result;
+      if (typeof rawDataUrl === 'string' && rawDataUrl.length <= 165000) {
+        resolve(rawDataUrl);
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => resolve(rawDataUrl);
+      img.onload = () => {
+        try {
+          const maxDim = 480;
+          let w = img.naturalWidth || img.width || maxDim;
+          let h = img.naturalHeight || img.height || maxDim;
+          const scale = Math.min(1, maxDim / Math.max(w, h));
+          w = Math.max(1, Math.round(w * scale));
+          h = Math.max(1, Math.round(h * scale));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+
+          const isPngLike = (file.type === 'image/png' || file.type === 'image/webp' || file.type === 'image/svg+xml');
+          let out = canvas.toDataURL(isPngLike ? 'image/png' : 'image/jpeg', 0.86);
+
+          if (out.length > 220000) {
+            const scale2 = Math.min(1, 320 / Math.max(w, h));
+            canvas.width = Math.max(1, Math.round(w * scale2));
+            canvas.height = Math.max(1, Math.round(h * scale2));
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            out = canvas.toDataURL(isPngLike ? 'image/png' : 'image/jpeg', 0.82);
+            if (out.length > 240000) {
+              out = canvas.toDataURL('image/jpeg', 0.8);
+            }
+          }
+          resolve(out);
+        } catch (_) {
+          resolve(rawDataUrl);
+        }
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function saveCompanyNameSetting(val) {
   const name = val.trim();
-  saveSetting('companyName', name);
+  saveSetting('companyName', name, { skipCloud: true });
   saveSharedCompanySetting('companyName', name);
-  
-  // Update sidebar brand title immediately
+
   const brandEl = document.querySelector('.sidebar-brand');
   if (brandEl) {
-    brandEl.textContent = name || 'Reciminsaap';
+    brandEl.textContent = name || 'Reciminsa Ops';
   }
-  
-  showToast('✅ Nombre de la App actualizado', 'success');
+
+  showToast('☁️ Nombre de la Empresa guardado', 'success');
 }
 
 function saveCompanyRNCSetting(val) {
   const rnc = val.trim();
-  saveSetting('companyRNC', rnc);
+  saveSetting('companyRNC', rnc, { skipCloud: true });
   saveSharedCompanySetting('companyRNC', rnc);
-  showToast('✅ RNC de la Compañía actualizado', 'success');
+  showToast('☁️ RNC de la Compañía guardado', 'success');
 }
 
 function saveCompanyPhoneSetting(val) {
   const phone = val.trim();
-  saveSetting('companyPhone', phone);
-  saveSetting('userPhone', phone);
+  saveSetting('companyPhone', phone, { skipCloud: true });
+  saveSetting('userPhone', phone, { skipCloud: true });
   saveSharedCompanySetting('companyPhone', phone);
-  showToast('✅ Teléfono de la Empresa actualizado', 'success');
+  showToast('☁️ Teléfono de la Empresa guardado', 'success');
 }
 
 function saveCompanyEmailSetting(val) {
   const email = val.trim();
-  saveSetting('companyEmail', email);
-  saveSetting('userEmail', email);
+  saveSetting('companyEmail', email, { skipCloud: true });
+  saveSetting('userEmail', email, { skipCloud: true });
   saveSharedCompanySetting('companyEmail', email);
-  showToast('✅ Correo Electrónico actualizado', 'success');
+  showToast('☁️ Correo Electrónico guardado', 'success');
 }
 
 function saveCompanyAddressSetting(val) {
   const addr = val.trim();
-  saveSetting('companyAddress', addr);
+  saveSetting('companyAddress', addr, { skipCloud: true });
   saveSharedCompanySetting('companyAddress', addr);
-  showToast('✅ Dirección de la Empresa actualizada', 'success');
+  showToast('☁️ Dirección de la Empresa guardada', 'success');
 }
+
+async function saveAllCompanySettingsToCloud() {
+  const btn = document.getElementById('btn-save-company-settings');
+  if (btn) btn.disabled = true;
+  setCompanySyncStatusBadge('saving');
+
+  try {
+    const name = (document.getElementById('set-company-name')?.value || '').trim();
+    const rnc = (document.getElementById('set-company-rnc')?.value || '').trim();
+    const phone = (document.getElementById('set-company-phone')?.value || '').trim();
+    const email = (document.getElementById('set-company-email')?.value || '').trim();
+    const addr = (document.getElementById('set-company-address')?.value || '').trim();
+    const nowIso = new Date().toISOString();
+
+    const settingsKey = typeof userKey === 'function' ? userKey('recim_settings') : 'recim_settings';
+    const sharedKey = typeof userKey === 'function' ? userKey('recim_company_shared_settings') : 'recim_company_shared_settings';
+
+    let s = {};
+    let shared = {};
+    try { s = JSON.parse(localStorage.getItem(settingsKey) || '{}'); } catch (_) {}
+    try { shared = JSON.parse(localStorage.getItem(sharedKey) || '{}'); } catch (_) {}
+
+    const updates = {
+      companyName: name,
+      companyRNC: rnc,
+      companyPhone: phone,
+      userPhone: phone,
+      companyEmail: email,
+      userEmail: email,
+      companyAddress: addr,
+      _updatedAt: nowIso
+    };
+
+    Object.assign(s, updates);
+    Object.assign(shared, {
+      companyName: name,
+      companyRNC: rnc,
+      companyPhone: phone,
+      companyEmail: email,
+      companyAddress: addr,
+      _updatedAt: nowIso
+    });
+
+    localStorage.setItem(settingsKey, JSON.stringify(s));
+    localStorage.setItem(sharedKey, JSON.stringify(shared));
+
+    const brandEl = document.querySelector('.sidebar-brand');
+    if (brandEl) brandEl.textContent = name || 'Reciminsa Ops';
+
+    const res = await scheduleCompanySettingsCloudPush(true);
+    if (res && res.ok) {
+      showToast('☁️ Datos de empresa guardados en la base de datos', 'success');
+    } else {
+      showToast('⚠️ Datos guardados localmente; verifica tu conexión con Supabase', 'warning');
+    }
+  } catch (err) {
+    console.error('Error en saveAllCompanySettingsToCloud:', err);
+    setCompanySyncStatusBadge('error', 'Error al guardar');
+    showToast('❌ Error al guardar los datos de empresa', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.saveAllCompanySettingsToCloud = saveAllCompanySettingsToCloud;
 
 async function autoFillSettingsCompanyDGII() {
   const rncEl = document.getElementById('set-company-rnc');
@@ -1877,80 +2383,113 @@ async function autoFillSettingsCompanyDGII() {
   }
 }
 
-function clearSettingsCompanyRNC() {
+async function clearSettingsCompanyRNC() {
   const rncEl = document.getElementById('set-company-rnc');
   if (rncEl) rncEl.value = '';
-  saveSetting('companyRNC', '');
-  saveSharedCompanySetting('companyRNC', '');
-  showToast('🗑 RNC eliminado de la configuración', 'success');
+  saveSetting('companyRNC', '', { skipCloud: true, isReset: true });
+  await saveSharedCompanySetting('companyRNC', '', { immediate: true, isReset: true });
+  showToast('🗑 RNC eliminado y sincronizado en la base de datos', 'success');
 }
 
-function handleSettingsLogoUpload(input) {
-  const file = input.files[0];
+async function handleSettingsLogoUpload(input) {
+  const file = input.files && input.files[0];
   if (!file) return;
-  
-  const reader = new FileReader();
-  reader.onload = function(e) {
-    const base64Data = e.target.result;
-    saveSetting('companyLogo', base64Data);
-    saveSharedCompanySetting('companyLogo', base64Data);
-    
-    // Update preview container
+
+  setCompanySyncStatusBadge('saving');
+  try {
+    const base64Data = await compressCompanyLogoFile(file);
+    saveSetting('companyLogo', base64Data, { skipCloud: true });
+    await saveSharedCompanySetting('companyLogo', base64Data, { immediate: true });
+
     const previewContainer = document.getElementById('set-logo-preview-container');
     if (previewContainer) {
       previewContainer.innerHTML = `<img src="${base64Data}" style="max-width: 100%; max-height: 100%; object-fit: contain;" />`;
     }
-    
-    // Update sidebar logo image immediately
+
     const sidebarLogoImg = document.getElementById('sidebar-logo-img');
     if (sidebarLogoImg) {
       sidebarLogoImg.src = base64Data;
     }
-    
-    showToast('✅ Logo de la App actualizado', 'success');
-  };
-  reader.readAsDataURL(file);
+
+    showToast('☁️ Logo optimizado y guardado en la base de datos', 'success');
+  } catch (err) {
+    console.error('Error subiendo logo:', err);
+    setCompanySyncStatusBadge('error', 'Error al guardar logo');
+    showToast('❌ No se pudo procesar el logo seleccionado', 'error');
+  }
 }
 
-function restoreWhiteLabelToOriginal() {
-  if (!confirm('¿Restaurar todas las configuraciones de marca blanca al original?')) return;
-  
-  saveSetting('companyName', '');
-  saveSetting('companyRNC', '');
-  saveSetting('companyLogo', '');
-  
-  saveSharedCompanySetting('companyName', '');
-  saveSharedCompanySetting('companyRNC', '');
-  saveSharedCompanySetting('companyPhone', '');
-  saveSharedCompanySetting('companyEmail', '');
-  saveSharedCompanySetting('companyAddress', '');
-  saveSharedCompanySetting('companyLogo', '');
-  
-  // Reset form fields
-  const nameEl = document.getElementById('set-company-name');
-  if (nameEl) nameEl.value = '';
-  
-  const rncEl = document.getElementById('set-company-rnc');
-  if (rncEl) rncEl.value = '';
-  
+async function removeSettingsCompanyLogo() {
+  saveSetting('companyLogo', '', { skipCloud: true, isReset: true });
+  await saveSharedCompanySetting('companyLogo', '', { immediate: true, isReset: true });
+
   const fileEl = document.getElementById('set-company-logo');
   if (fileEl) fileEl.value = '';
-  
+
   const previewContainer = document.getElementById('set-logo-preview-container');
   if (previewContainer) {
-    previewContainer.innerHTML = `<span style="font-size: 0.9rem; color: var(--clr-text-muted);">Sin Logo</span>`;
+    previewContainer.innerHTML = `<span style="font-size: 0.9rem; color: var(--clr-text-muted);">${t('set.company_no_logo')}</span>`;
   }
-  
-  // Reset sidebar brand name and logo image
-  const brandEl = document.querySelector('.sidebar-brand');
-  if (brandEl) brandEl.textContent = 'Reciminsaap';
-  
+  const removeBtn = document.getElementById('btn-remove-company-logo');
+  if (removeBtn) removeBtn.remove();
+
   const sidebarLogoImg = document.getElementById('sidebar-logo-img');
   if (sidebarLogoImg) {
     sidebarLogoImg.src = 'logo-no-white-lines.png';
   }
-  
-  showToast('🔄 Marca blanca restaurada al original', 'success');
+  showToast('🗑️ Logo eliminado de la empresa y de la base de datos', 'info');
+}
+window.removeSettingsCompanyLogo = removeSettingsCompanyLogo;
+
+async function restoreWhiteLabelToOriginal() {
+  if (!(await window.AppDialog.confirm('¿Restaurar todas las configuraciones de marca blanca al original?', 'Restaurar Marca Blanca'))) return;
+
+  const nowIso = new Date().toISOString();
+  const blankFields = {
+    companyName: '',
+    companyRNC: '',
+    companyPhone: '',
+    companyEmail: '',
+    companyAddress: '',
+    companyLogo: '',
+    _updatedAt: nowIso,
+    _explicitResetAt: nowIso
+  };
+
+  try {
+    const settingsKey = typeof userKey === 'function' ? userKey('recim_settings') : 'recim_settings';
+    const sharedKey = typeof userKey === 'function' ? userKey('recim_company_shared_settings') : 'recim_company_shared_settings';
+    const s = JSON.parse(localStorage.getItem(settingsKey) || '{}');
+    const shared = JSON.parse(localStorage.getItem(sharedKey) || '{}');
+    Object.assign(s, blankFields, { userPhone: '', userEmail: '' });
+    Object.assign(shared, blankFields);
+    localStorage.setItem(settingsKey, JSON.stringify(s));
+    localStorage.setItem(sharedKey, JSON.stringify(shared));
+  } catch (_) {}
+
+  await scheduleCompanySettingsCloudPush(true);
+
+  ['set-company-name', 'set-company-rnc', 'set-company-phone', 'set-company-email', 'set-company-address', 'set-company-logo'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+
+  const previewContainer = document.getElementById('set-logo-preview-container');
+  if (previewContainer) {
+    previewContainer.innerHTML = `<span style="font-size: 0.9rem; color: var(--clr-text-muted);">Sin Logo</span>`;
+  }
+  const removeBtn = document.getElementById('btn-remove-company-logo');
+  if (removeBtn) removeBtn.remove();
+
+  const brandEl = document.querySelector('.sidebar-brand');
+  if (brandEl) brandEl.textContent = 'Reciminsa Ops';
+
+  const sidebarLogoImg = document.getElementById('sidebar-logo-img');
+  if (sidebarLogoImg) {
+    sidebarLogoImg.src = 'logo-no-white-lines.png';
+  }
+
+  showToast('🔄 Marca blanca restaurada y sincronizada en la base de datos', 'success');
 }
 
 // ==========================================================================
@@ -1972,7 +2511,7 @@ function renderSubscriptionSettings() {
     <div style="display:flex; flex-direction:column; gap:4px; font-size:0.8rem;">
       <div class="settings-item" style="padding:4px 0; border:none; flex-direction:column; align-items:flex-start; gap:4px;">
         <span class="settings-item-label" style="font-size:0.75rem; color:var(--clr-text-muted);">ID de Dispositivo (Firma de Seguridad)</span>
-        <span class="settings-item-value" style="font-family:monospace; font-size:0.8rem; overflow-wrap:break-word; width:100%; color:#22c55e; font-weight:700; margin-top:2px;">
+        <span class="settings-item-value" style="font-family:monospace; font-size:0.8rem; overflow-wrap:break-word; width:100%; color:var(--clr-primary); font-weight:700; margin-top:2px;">
           ${deviceUuid}
         </span>
       </div>
@@ -1980,8 +2519,8 @@ function renderSubscriptionSettings() {
   `;
 }
 
-function triggerSubscriptionRenewal() {
-  const confirmation = confirm("¿Deseas renovar o cambiar tu plan de suscripción?\n\nEsto te redirigirá a la pasarela de planes.");
+async function triggerSubscriptionRenewal() {
+  const confirmation = await window.AppDialog.confirm("¿Deseas renovar o cambiar tu plan de suscripción?\n\nEsto te redirigirá a la pasarela de planes.", "Renovar Suscripción");
   if (!confirmation) return;
 
   const state = getSubscriptionState();
@@ -1992,8 +2531,8 @@ function triggerSubscriptionRenewal() {
   window.location.reload();
 }
 
-function triggerDeviceUnlink() {
-  const confirmation = confirm("¿Estás seguro de que deseas desvincular esta cuenta de este dispositivo?\n\nLa sesión se cerrará y deberás reactivar la licencia en otro dispositivo.");
+async function triggerDeviceUnlink() {
+  const confirmation = await window.AppDialog.confirm("¿Estás seguro de que deseas desvincular esta cuenta de este dispositivo?\n\nLa sesión se cerrará y deberás reactivar la licencia en otro dispositivo.", "Desvincular Dispositivo");
   if (!confirmation) return;
 
   const state = getSubscriptionState();
@@ -2007,30 +2546,71 @@ function triggerDeviceUnlink() {
 // MODULE MANAGEMENT (v.js Reciminsa Ops - Sin módulo de Facturas)
 // =============================================
 const TOGGLEABLE_MODULES = [
-  { id: 'bitacoras', label: '🚛 Bitácoras de Recogida' },
-  { id: 'telemetria', label: '🛰️ Monitoreo GPS (Flota)' },
-  { id: 'codigos', label: '🏷️ Códigos de Materiales' },
-  { id: 'clientes', label: '👥 Clientes' },
-  { id: 'ingresos', label: '📈 Ingresos' },
-  { id: 'egresos', label: '📉 Egresos' },
-  { id: 'ecologia', label: '🌱 Impacto medioambiental' }
+  { id: 'bitacoras', labelKey: 'set.mod_bitacoras' },
+  { id: 'telemetria', labelKey: 'set.mod_telemetria' },
+  { id: 'codigos', labelKey: 'set.mod_codigos' },
+  { id: 'clientes', labelKey: 'set.mod_clientes' },
+  { id: 'ingresos', labelKey: 'set.mod_ingresos' },
+  { id: 'egresos', labelKey: 'set.mod_egresos' },
+  { id: 'ecologia', labelKey: 'set.mod_ecologia' }
 ];
+
+function getCollaboratorModuleOverrides(session) {
+  if (!session || !session.familyId) return null;
+  if (typeof isCurrentUserAdminOrFounder === 'function' && isCurrentUserAdminOrFounder()) return null;
+
+  try {
+    const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
+    const normEmail = session.email ? session.email.trim().toLowerCase() : '';
+    const linked = colabs.find(c =>
+      (session.accountId && c.linkedAccountId && String(c.linkedAccountId) === String(session.accountId)) ||
+      (normEmail && c.email && c.email.trim().toLowerCase() === normEmail)
+    );
+    if (linked && linked.modules && typeof linked.modules === 'object') {
+      return linked.modules;
+    }
+  } catch (_) {}
+  return null;
+}
 
 function getModuleConfig() {
   const sessionStr = localStorage.getItem('recim_session');
-  let accountId = 'default';
+  let session = {};
   if (sessionStr) {
-    try { accountId = JSON.parse(sessionStr).accountId || 'default'; } catch(e){}
+    try { session = JSON.parse(sessionStr) || {}; } catch (e) {}
   }
+  const accountId = session.accountId || 'default';
+
+  const config = {};
+  TOGGLEABLE_MODULES.forEach(m => config[m.id] = true);
+
   const key = `recim_modules_${accountId}`;
   const saved = localStorage.getItem(key);
   if (saved) {
-    try { return JSON.parse(saved); } catch(e){}
+    try {
+      Object.assign(config, JSON.parse(saved));
+    } catch (e) {}
   }
-  
-  // Default: all enabled
-  const config = {};
-  TOGGLEABLE_MODULES.forEach(m => config[m.id] = true);
+
+  // Enforce collaborator permissions assigned by company founder/admin
+  const isRestrictedColab = Boolean(session.familyId && typeof isCurrentUserAdminOrFounder === 'function' && !isCurrentUserAdminOrFounder());
+  if (isRestrictedColab) {
+    config.colaboradores = false;
+    const colabModules = getCollaboratorModuleOverrides(session);
+    if (colabModules) {
+      Object.keys(colabModules).forEach(modId => {
+        config[modId] = colabModules[modId] !== false;
+      });
+      if (config.facturas === false) {
+        ['nota_credito', 'nota_debito', 'manejo_dgii'].forEach(subMod => {
+          if (colabModules[subMod] !== true) {
+            config[subMod] = false;
+          }
+        });
+      }
+    }
+  }
+
   return config;
 }
 
@@ -2054,7 +2634,7 @@ function renderModulesChecklist() {
   const config = getModuleConfig();
   return TOGGLEABLE_MODULES.map(m => `
     <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:8px; border-bottom:1px solid rgba(255,255,255,0.05);">
-      <span style="font-size:0.9rem; font-weight:600;">${m.label}</span>
+      <span style="font-size:0.9rem; font-weight:600;">${t(m.labelKey)}</span>
       <label class="toggle-switch">
         <input type="checkbox" ${config[m.id] ? 'checked' : ''} onchange="toggleModule('${m.id}', this.checked)" />
         <span class="toggle-slider"></span>
@@ -2065,6 +2645,7 @@ function renderModulesChecklist() {
 
 function applyModuleVisibility() {
   const config = getModuleConfig();
+  const canManageColabs = (typeof isCurrentUserAdminOrFounder === 'function') ? isCurrentUserAdminOrFounder() : true;
   
   // Apply to sidebar links
   document.querySelectorAll('.sidebar-link').forEach(link => {
@@ -2073,7 +2654,7 @@ function applyModuleVisibility() {
     // Keep historial and ajustes always visible
     if (pageId === 'historial' || pageId === 'ajustes') return;
     
-    if (config[pageId] === false) {
+    if (config[pageId] === false || (pageId === 'colaboradores' && !canManageColabs)) {
       link.style.display = 'none';
     } else {
       link.style.display = 'flex';
@@ -2086,7 +2667,7 @@ function applyModuleVisibility() {
     if (!pageId) return;
     if (pageId === 'historial' || pageId === 'ajustes') return;
     
-    if (config[pageId] === false) {
+    if (config[pageId] === false || (pageId === 'colaboradores' && !canManageColabs)) {
       link.style.display = 'none';
     } else {
       link.style.display = 'flex';
@@ -2094,8 +2675,8 @@ function applyModuleVisibility() {
   });
 
   // If the user is currently on a disabled page, redirect to historial
-  const currentPage = localStorage.getItem('recim_current_page') || 'historial';
-  if (currentPage !== 'historial' && currentPage !== 'ajustes' && config[currentPage] === false) {
+  const currentPage = (typeof getCurrentPage === 'function' && getCurrentPage()) || localStorage.getItem('recim_current_page') || 'historial';
+  if (currentPage !== 'historial' && currentPage !== 'ajustes' && (config[currentPage] === false || (currentPage === 'colaboradores' && !canManageColabs))) {
     navigate('historial');
   }
 }
@@ -2137,7 +2718,7 @@ function openAdvancedSettingsModal() {
                 Permite iniciar sesión instantáneamente con los datos de seguridad de tu celular (huella, rostro, PIN o patrón) sin escribir tu contraseña en cada acceso.
               </p>
             </div>
-            <span id="quick-login-badge" class="badge" style="font-size: 0.75rem; padding: 4px 10px; border-radius: 6px; font-weight: 600; text-transform: uppercase; white-space: nowrap; ${isQuickLoginEnabled ? 'background: rgba(34, 197, 94, 0.15); color: #22c55e; border: 1px solid #22c55e;' : 'background: var(--clr-surface-2); color: var(--clr-text-muted); border: 1px solid var(--clr-border);'}">
+            <span id="quick-login-badge" class="badge" style="font-size: 0.75rem; padding: 4px 10px; border-radius: 6px; font-weight: 600; text-transform: uppercase; white-space: nowrap; ${isQuickLoginEnabled ? 'background: var(--clr-primary-tint, rgba(34, 197, 94, 0.15)); color: var(--clr-primary); border: 1px solid var(--clr-primary);' : 'background: var(--clr-surface-2); color: var(--clr-text-muted); border: 1px solid var(--clr-border);'}">
               ${isQuickLoginEnabled ? 'ACTIVADO' : 'DESACTIVADO'}
             </span>
           </div>
@@ -2147,7 +2728,7 @@ function openAdvancedSettingsModal() {
               ? `<button class="btn-secondary" style="width: 100%; justify-content: center; color: #ef4444; border-color: #ef4444; background: rgba(239,68,68,0.08); font-weight: 600;" onclick="handleDisableQuickLogin()">
                   🚫 Desactivar Inicio de Sesión Rápido
                  </button>`
-              : `<button class="btn-primary" style="width: 100%; justify-content: center; font-weight: 600; background: linear-gradient(135deg, #22c55e, #15803d);" onclick="showQuickLoginCredentialsForm()">
+              : `<button class="btn-primary" style="width: 100%; justify-content: center; font-weight: 600;" onclick="showQuickLoginCredentialsForm()">
                   ⚡ Activar Inicio de Sesión Rápido
                  </button>`
             }
@@ -2188,17 +2769,17 @@ function openAdvancedSettingsModal() {
             Genera un código dinámico de 6 dígitos que cambia cada 1 minuto para iniciar sesión de forma instantánea en Web o Windows.
           </p>
           
-          <button id="btn-generate-quick-code" class="btn-primary" style="width: 100%; justify-content: center; font-weight: 600; background: linear-gradient(135deg, #10b981, #059669);" onclick="generateAndShowQuickLoginCode()">
+          <button id="btn-generate-quick-code" class="btn-primary" style="width: 100%; justify-content: center; font-weight: 600;" onclick="generateAndShowQuickLoginCode()">
             ⚡ Generar Código
           </button>
 
-          <div id="quick-code-display-box" style="display: none; margin-top: 14px; text-align: center; background: var(--clr-surface-2); padding: 16px; border-radius: var(--r-md); border: 1px dashed #10b981;">
+          <div id="quick-code-display-box" style="display: none; margin-top: 14px; text-align: center; background: var(--clr-surface-2); padding: 16px; border-radius: var(--r-md); border: 1px dashed var(--clr-primary);">
             <p style="font-size: 0.8rem; color: var(--clr-text-muted); margin-bottom: 6px; font-weight: 500;">Tu código de acceso temporal es:</p>
-            <div id="quick-code-number" style="font-size: 2.4rem; font-weight: 800; letter-spacing: 10px; color: #10b981; font-family: monospace; line-height: 1.2;">
+            <div id="quick-code-number" style="font-size: 2.4rem; font-weight: 800; letter-spacing: 10px; color: var(--clr-primary); font-family: monospace; line-height: 1.2;">
               ------
             </div>
             <div style="display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 10px; font-size: 0.85rem; color: var(--clr-text-muted);">
-              <span>⏱️ Actualiza en: <strong id="quick-code-timer" style="color: #10b981; font-size: 0.95rem;">60s</strong></span>
+              <span>⏱️ Actualiza en: <strong id="quick-code-timer" style="color: var(--clr-primary); font-size: 0.95rem;">60s</strong></span>
             </div>
           </div>
         </div>
@@ -2380,8 +2961,8 @@ async function handleActivateQuickLoginSubmit(evt) {
   }
 }
 
-function handleDisableQuickLogin() {
-  if (!confirm("¿Deseas desactivar el inicio de sesión rápido? Al hacerlo, deberás ingresar siempre con correo y contraseña.")) return;
+async function handleDisableQuickLogin() {
+  if (!(await window.AppDialog.confirm("¿Deseas desactivar el inicio de sesión rápido? Al hacerlo, deberás ingresar siempre con correo y contraseña.", "Desactivar Inicio Rápido"))) return;
 
   localStorage.setItem('recim_quick_login_enabled', 'false');
 

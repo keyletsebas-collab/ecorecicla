@@ -3,9 +3,9 @@
    ========================================================================== */
 
 const CHATBOT_API_CONFIG = {
-    url: (window.location.hostname === 'localhost' && window.location.port !== '3000' && window.location.port !== '')
-        ? 'https://ais-dev-5k7wdeb3wqrnmmvqjon4ln-495880864325.us-east1.run.app/api/chat'
-        : '/api/chat',
+    url: (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+        ? '/api/chat'
+        : '',
     key: ''
 };
 
@@ -386,9 +386,84 @@ document.addEventListener('DOMContentLoaded', () => {
     setTimeout(initChatbot, 500);
 });
 
+function injectChatbotLayeringStyles() {
+    if (document.getElementById('recibot-layering-fix')) return;
+    const style = document.createElement('style');
+    style.id = 'recibot-layering-fix';
+    style.textContent = `
+        #chatbot-fab,
+        .chatbot-fab {
+            z-index: 900 !important;
+        }
+        #chatbot-fab.recibot-fab--hidden,
+        .chatbot-fab.recibot-fab--hidden {
+            display: none !important;
+            opacity: 0 !important;
+            visibility: hidden !important;
+            pointer-events: none !important;
+            transition: none !important;
+        }
+        @media (max-width: 768px) {
+            #chatbot-fab,
+            .chatbot-fab,
+            .is-mobile-device #chatbot-fab,
+            .is-mobile-device .chatbot-fab {
+                top: calc(8px + var(--safe-area-top, 0px)) !important;
+                bottom: auto !important;
+                left: auto !important;
+                right: 12px !important;
+                width: 40px !important;
+                height: 40px !important;
+                z-index: 105 !important;
+            }
+            #chatbot-fab svg,
+            .chatbot-fab svg {
+                width: 19px !important;
+                height: 19px !important;
+            }
+        }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+}
+
+function isAnyModalOpenForChatbot() {
+    const selectors = [
+        '.modal-overlay:not(.hidden)',
+        '.native-dialog-overlay:not(.hidden)',
+        '.app-dialog-overlay:not(.hidden)',
+        '.mobile-select-sheet.visible',
+        '.mobile-select-backdrop.visible'
+    ];
+    const candidates = document.querySelectorAll(selectors.join(','));
+    for (const el of candidates) {
+        if (el.style && el.style.display === 'none') continue;
+        const cs = window.getComputedStyle(el);
+        if (cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0) {
+            return true;
+        }
+    }
+    const pairingRoot = document.getElementById('colab-pairing-modal-root');
+    if (pairingRoot && pairingRoot.children.length > 0) {
+        return true;
+    }
+    return false;
+}
+
+function syncChatbotFabModalVisibility() {
+    const fab = document.getElementById('chatbot-fab');
+    if (!fab) return;
+    if (isAnyModalOpenForChatbot()) {
+        fab.classList.add('recibot-fab--hidden');
+    } else {
+        fab.classList.remove('recibot-fab--hidden');
+    }
+}
+
 function initChatbot() {
     const appScreen = document.getElementById('app-screen');
     if (!appScreen) return;
+
+    injectChatbotLayeringStyles();
 
     if (document.getElementById('chatbot-fab')) return;
 
@@ -396,6 +471,7 @@ function initChatbot() {
     fabButton.id = 'chatbot-fab';
     fabButton.className = 'chatbot-fab';
     fabButton.title = 'Preguntar a ReciBot';
+    fabButton.style.zIndex = '900';
     fabButton.innerHTML = `
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
@@ -446,6 +522,27 @@ function initChatbot() {
     document.getElementById('chatbot-form').addEventListener('submit', handleChatSubmit);
 
     addWelcomeMessage();
+    syncChatbotFabModalVisibility();
+
+    if (typeof MutationObserver !== 'undefined' && !window.__recibotModalObserver) {
+        let rafPending = false;
+        const scheduleSync = () => {
+            if (rafPending) return;
+            rafPending = true;
+            requestAnimationFrame(() => {
+                rafPending = false;
+                syncChatbotFabModalVisibility();
+            });
+        };
+        const observer = new MutationObserver(scheduleSync);
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['class', 'style', 'hidden']
+        });
+        window.__recibotModalObserver = observer;
+    }
 }
 
 window.sendQuickPrompt = function(promptText) {
@@ -821,7 +918,7 @@ Consulta del usuario: ${userMessage}
                 if (reply) return reply;
             }
         } catch (e) {
-            console.error('Error connecting to remote AI API:', e);
+            console.warn('Fallback local ReciBot activo:', e);
         }
     }
 

@@ -9,6 +9,15 @@ let currentSearchQuery = '';
 let currentColabsPage = 1;
 const ITEMS_PER_PAGE = 5;
 
+function escapeColabHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function isCurrentUserAdminOrFounder() {
   let sessionStr = localStorage.getItem('recim_session');
   let session = {};
@@ -43,10 +52,34 @@ function isCurrentUserAdminOrFounder() {
     return true;
   }
 
+  // Verificación del creador/fundador de la empresa (recim_company_admin)
+  let companyAdminId = localStorage.getItem(userKey('recim_company_admin'));
+  if (companyAdminId && companyAdminId.startsWith('"') && companyAdminId.endsWith('"')) {
+    try { companyAdminId = JSON.parse(companyAdminId); } catch (_) {}
+  }
+  if (companyAdminId && session.accountId && String(companyAdminId) === String(session.accountId)) {
+    return true;
+  }
+
+  // Verificación de co-administradores y fundador promovidos en Ajustes (companyAdmins / companyFounderId)
+  try {
+    const shared = JSON.parse(localStorage.getItem(userKey('recim_company_shared_settings')) || '{}');
+    if (shared.companyFounderId && session.accountId && String(shared.companyFounderId) === String(session.accountId)) {
+      return true;
+    }
+    if (Array.isArray(shared.companyAdmins) && session.accountId && shared.companyAdmins.includes(session.accountId)) {
+      return true;
+    }
+  } catch (_) {}
+
   // Verificación de colaborador administrador registrado
   try {
     const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
-    const linked = colabs.find(c => (session.accountId && c.linkedAccountId === session.accountId) || (c.email && session.email && c.email.toLowerCase() === session.email.toLowerCase()));
+    const normEmail = session.email ? session.email.trim().toLowerCase() : '';
+    const linked = colabs.find(c =>
+      (session.accountId && c.linkedAccountId && String(c.linkedAccountId) === String(session.accountId)) ||
+      (normEmail && c.email && c.email.trim().toLowerCase() === normEmail)
+    );
     if (linked && linked.isAdminColab === true) {
       return true;
     }
@@ -179,8 +212,10 @@ const colabStyles = `
     }
     .colab-data-table td:last-child {
       border-bottom: 0 !important;
-      justify-content: center !important;
-      padding-left: 10px !important;
+      justify-content: flex-end !important;
+      padding-left: 42% !important;
+      flex-wrap: wrap !important;
+      gap: 6px !important;
     }
     .colab-data-table td::before {
       content: attr(data-label);
@@ -223,8 +258,22 @@ async function renderCollaboratorsPage(container) {
     return;
   }
 
+  if (!isCurrentUserAdminOrFounder()) {
+    container.innerHTML = `
+      <div class="card card--elevated" style="max-width: 800px; margin: 20px auto; padding: 30px; text-align: center;">
+        <span style="font-size: 3rem; display: block; margin-bottom: 15px;">🔒</span>
+        <h3 style="margin-bottom: 10px; color: var(--clr-danger);">Acceso Restringido</h3>
+        <p style="color: var(--clr-text-muted); font-size: 0.9rem; max-width: 500px; margin: 0 auto 20px auto;">
+          ${typeof t === 'function' ? t('colab.nav_restricted') : 'Solo el fundador o un colaborador administrador puede gestionar colaboradores.'}
+        </p>
+        <button class="btn-primary" style="margin:0 auto; justify-content:center;" onclick="navigate('historial')">← Volver al Historial</button>
+      </div>
+    `;
+    return;
+  }
+
   container.innerHTML = `
-    <div id="colab-page-content" style="max-width: 980px; margin: 0 auto; padding-bottom: 40px;">
+    <div id="colab-page-content" style="max-width: 1180px; margin: 0 auto; padding-bottom: 40px;">
       <!-- El contenido dinámico de Lista o Formulario se renderiza aquí -->
     </div>
   `;
@@ -242,16 +291,16 @@ function showColabsList() {
   const hasEditPermissions = canCurrentUserManageCollaborators();
   
   contentDiv.innerHTML = `
-    <div class="page-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
+    <div class="page-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:10px;">
       <div>
-        <h2 class="section-title" style="margin:0; font-size:1.6rem; font-weight:700;">${isEn ? 'Collaborators' : 'Colaboradores'}</h2>
+        <h2 class="section-title" style="margin:0; font-size:1.6rem; font-weight:700;">${t('colab.title')}</h2>
       </div>
-      <div style="display:flex; gap:10px; ${hasEditPermissions ? '' : 'display:none;'}">
+      <div style="display:${hasEditPermissions ? 'flex' : 'none'}; gap:10px; flex-wrap:wrap;">
         <button class="btn-secondary" onclick="handleImportCollaborators()" style="gap:6px; font-size:0.85rem; font-weight:600; padding:8px 14px;">
-          📤 ${isEn ? 'Import' : 'Importar'}
+          📤 ${t('colab.import')}
         </button>
         <button class="btn-primary" onclick="showColabForm()" style="background-color:var(--clr-primary-light); color:#0a0f1d; gap:6px; font-size:0.85rem; font-weight:700; padding:8px 14px;">
-          ➕ ${isEn ? 'New Collaborator' : 'Nuevo Colaborador'}
+          ➕ ${t('colab.new')}
         </button>
       </div>
     </div>
@@ -261,8 +310,8 @@ function showColabsList() {
       <div style="position:relative; width: 100%; max-width: 320px;">
         <span style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--clr-text-muted); font-size:0.9rem;">🔍</span>
         <input type="text" id="colab-search-input" class="form-input" 
-               placeholder="${isEn ? 'Search by name, ID or code...' : 'Buscar por nombre, cédula o código...'}" 
-               value="${currentSearchQuery}"
+               placeholder="${t('colab.search_ph')}" 
+               value="${escapeColabHtml(currentSearchQuery)}"
                oninput="handleSearchCollaborators(this.value)" 
                style="width:100%; padding-left:36px !important; background:var(--clr-surface-3); border:1px solid var(--clr-border); border-radius:6px; font-size:0.85rem; height:38px;" />
       </div>
@@ -271,15 +320,15 @@ function showColabsList() {
     <!-- Tabla -->
     <div class="card card--elevated" style="padding:0; overflow:hidden;">
       <div style="overflow-x: auto;">
-        <table class="colab-data-table" style="width:100%; min-width:650px; border-collapse:collapse; font-size:0.85rem; white-space:nowrap;">
+        <table class="colab-data-table" style="width:100%; border-collapse:collapse; font-size:0.84rem;">
           <thead>
             <tr style="background:var(--clr-surface-2); border-bottom:1px solid var(--clr-border);">
-              <th style="text-align:left; padding:12px 16px;">${isEn ? 'Code' : 'Código'}</th>
-              <th style="text-align:left; padding:12px 16px;">${isEn ? 'National ID' : 'Cédula'}</th>
-              <th style="text-align:left; padding:12px 16px;">${isEn ? 'Full Name' : 'Nombre Completo'}</th>
-              <th style="text-align:left; padding:12px 16px;">${isEn ? 'Position' : 'Cargo'}</th>
-              <th style="text-align:left; padding:12px 16px;">${isEn ? 'Status & Situation' : 'Estado y Situación'}</th>
-              <th style="text-align:center; padding:12px 16px; width:100px;">${isEn ? 'Actions' : 'Acciones'}</th>
+              <th style="text-align:left; padding:12px 10px; white-space:nowrap;">${t('colab.col_code')}</th>
+              <th style="text-align:left; padding:12px 10px; white-space:nowrap;">${t('colab.col_id')}</th>
+              <th style="text-align:left; padding:12px 10px;">${t('colab.col_name')}</th>
+              <th style="text-align:left; padding:12px 10px;">${t('colab.col_role')}</th>
+              <th style="text-align:left; padding:12px 10px; white-space:nowrap;">${t('colab.col_status')}</th>
+              <th style="text-align:center; padding:12px 10px; width:100px; white-space:nowrap;">${t('colab.col_actions')}</th>
             </tr>
           </thead>
           <tbody id="colab-list-table-body">
@@ -331,7 +380,7 @@ function renderCollaboratorsTable() {
     tbody.innerHTML = `
       <tr>
         <td colspan="6" style="text-align:center; color:var(--clr-text-muted); padding:30px;">
-          ${isEn ? 'No collaborators found matching the search.' : 'No se encontraron colaboradores que coincidan con la búsqueda.'}
+          ${t('colab.no_results')}
         </td>
       </tr>
     `;
@@ -346,18 +395,20 @@ function renderCollaboratorsTable() {
     const statusText = c.status || 'ACTIVO';
     const badgeColor = statusText === 'ACTIVO' ? '#10b981' : (statusText === 'INACTIVO' ? '#ef4444' : '#f59e0b');
     
+    const cleanColabName = (c.name || 'Sin nombre').split(' | ')[0].trim();
     html += `
       <tr style="border-bottom:1px solid var(--clr-border);">
-        <td data-label="${isEn ? 'Code' : 'Código'}" style="padding:14px 16px; font-weight:600; font-family:monospace; color:var(--clr-text-secondary);">${c.code || 'EMPL-00000'}</td>
-        <td data-label="${isEn ? 'National ID' : 'Cédula'}" style="padding:14px 16px; color:var(--clr-text);">${c.cedula || '000-0000000-0'}</td>
-        <td data-label="${isEn ? 'Full Name' : 'Nombre Completo'}" style="padding:14px 16px; font-weight:600; color:var(--clr-text); text-transform: capitalize;">${c.name || 'Sin nombre'}</td>
-        <td data-label="${isEn ? 'Position' : 'Cargo'}" style="padding:14px 16px; color:var(--clr-text-secondary);">${c.role || 'Operario'}</td>
-        <td data-label="${isEn ? 'Status & Situation' : 'Estado y Situación'}" style="padding:14px 16px;">
+        <td data-label="${t('colab.col_code')}" style="padding:10px 10px; font-weight:600; font-family:monospace; color:var(--clr-text-secondary); white-space:nowrap;">${escapeColabHtml(c.code || 'EMPL-00000')}</td>
+        <td data-label="${t('colab.col_id')}" style="padding:10px 10px; color:var(--clr-text); white-space:nowrap;">${escapeColabHtml(c.cedula || '000-0000000-0')}</td>
+        <td data-label="${t('colab.col_name')}" style="padding:10px 10px; font-weight:600; color:var(--clr-text); text-transform: capitalize;">${escapeColabHtml(cleanColabName)}</td>
+        <td data-label="${t('colab.col_role')}" style="padding:10px 10px; color:var(--clr-text-secondary);">${escapeColabHtml(c.role || 'Operario')}</td>
+        <td data-label="${t('colab.col_status')}" style="padding:10px 10px; white-space:nowrap;">
           <span class="badge" style="background-color:rgba(${hexToRgb(badgeColor)}, 0.15); color:${badgeColor}; font-size:0.75rem; padding:4px 8px; border-radius:4px; font-weight:700;">
             ${statusText}
           </span>
         </td>
-        <td data-label="${isEn ? 'Actions' : 'Acciones'}" style="padding:14px 16px; text-align:center; display:flex; justify-content:center; gap:8px;">
+        <td data-label="${t('colab.col_actions')}" style="padding:10px 10px; text-align:center; white-space:nowrap;">
+          <div style="display:inline-flex; align-items:center; justify-content:flex-end; gap:6px;">
           ${hasEditPermissions ? `
           <button class="btn-icon" onclick="showColabForm(${originalIndex})" style="background:transparent; border:none; cursor:pointer; color:var(--clr-primary-light); font-size:1.1rem; padding:4px;" title="Editar">
             ✏️
@@ -366,6 +417,7 @@ function renderCollaboratorsTable() {
             🗑️
           </button>
           ` : '<span style="color:var(--clr-text-muted);">—</span>'}
+          </div>
         </td>
       </tr>
     `;
@@ -485,21 +537,21 @@ async function showColabForm(colabIndex = null) {
           <div class="colab-grid-2" style="margin-bottom:20px;">
             <div class="form-group">
               <label class="form-label">${isEn ? 'First Name' : 'Nombres'} <span style="color:#ef4444;">*</span></label>
-              <input type="text" id="colab-first-name" class="form-input" style="background:var(--clr-surface-3);" value="${firstName}" placeholder="Ingresa nombres" required />
+              <input type="text" id="colab-first-name" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(firstName)}" placeholder="Ingresa nombres" required />
             </div>
             <div class="form-group">
               <label class="form-label">${isEn ? 'Last Name' : 'Apellidos'} <span style="color:#ef4444;">*</span></label>
-              <input type="text" id="colab-last-name" class="form-input" style="background:var(--clr-surface-3);" value="${lastName}" placeholder="Ingresa apellidos" required />
+              <input type="text" id="colab-last-name" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(lastName)}" placeholder="Ingresa apellidos" required />
             </div>
           </div>
           <div class="colab-grid-2" style="margin-bottom:20px;">
             <div class="form-group">
               <label class="form-label">${isEn ? 'National ID (Cédula)' : 'Cédula'} <span style="color:#ef4444;">*</span></label>
-              <input type="text" id="colab-cedula" class="form-input" style="background:var(--clr-surface-3);" value="${cedula}" placeholder="001-0000000-1" required />
+              <input type="text" id="colab-cedula" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(cedula)}" placeholder="001-0000000-1" required />
             </div>
             <div class="form-group">
               <label class="form-label">${isEn ? 'Internal Code' : 'Código Interno'}</label>
-              <input type="text" id="colab-code" class="form-input" style="background:var(--clr-surface-2); opacity:0.7; pointer-events:none;" value="${nextCode}" readonly />
+              <input type="text" id="colab-code" class="form-input" style="background:var(--clr-surface-2); opacity:0.7; pointer-events:none;" value="${escapeColabHtml(nextCode)}" readonly />
             </div>
           </div>
 
@@ -522,7 +574,7 @@ async function showColabForm(colabIndex = null) {
             <div class="form-group">
               <label class="form-label">${isEn ? 'Birth Date' : 'Fecha Nacimiento'}</label>
               <div style="position:relative;">
-                <input type="date" id="colab-birthdate" class="form-input" style="background:var(--clr-surface-3); width:100%;" value="${birthDate}" />
+                <input type="date" id="colab-birthdate" class="form-input" style="background:var(--clr-surface-3); width:100%;" value="${escapeColabHtml(birthDate)}" />
               </div>
             </div>
           </div>
@@ -555,20 +607,20 @@ async function showColabForm(colabIndex = null) {
           <div class="colab-grid-2" style="margin-bottom:20px;">
             <div class="form-group">
               <label class="form-label">${isEn ? 'Telephone' : 'Teléfono'}</label>
-              <input type="text" id="colab-phone" class="form-input" style="background:var(--clr-surface-3);" value="${phone}" placeholder="Ej: 809-555-0199" />
+              <input type="text" id="colab-phone" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(phone)}" placeholder="Ej: 809-555-0199" />
             </div>
             <div class="form-group">
               <label class="form-label">${isEn ? 'Mobile' : 'Celular'}</label>
-              <input type="text" id="colab-mobile" class="form-input" style="background:var(--clr-surface-3);" value="${mobile}" placeholder="Ej: 829-555-0200" />
+              <input type="text" id="colab-mobile" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(mobile)}" placeholder="Ej: 829-555-0200" />
             </div>
           </div>
           <div class="form-group" style="margin-bottom:20px;">
             <label class="form-label">${isEn ? 'Email Address' : 'Correo Electrónico'}</label>
-            <input type="email" id="colab-email" class="form-input" style="background:var(--clr-surface-3);" value="${email}" placeholder="colaborador@empresa.com" />
+            <input type="email" id="colab-email" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(email)}" placeholder="colaborador@empresa.com" />
           </div>
           <div class="form-group">
             <label class="form-label">${isEn ? 'Home Address' : 'Dirección'}</label>
-            <textarea id="colab-address" class="form-input" style="background:var(--clr-surface-3); height:80px; resize:none; padding:10px;" placeholder="Dirección residencial completa">${address}</textarea>
+            <textarea id="colab-address" class="form-input" style="background:var(--clr-surface-3); height:80px; resize:none; padding:10px;" placeholder="Dirección residencial completa">${escapeColabHtml(address)}</textarea>
           </div>
         </div>
 
@@ -580,17 +632,17 @@ async function showColabForm(colabIndex = null) {
           <div class="colab-grid-2" style="margin-bottom:20px;">
             <div class="form-group">
               <label class="form-label">${isEn ? 'Position / Cargo' : 'Cargo / Puesto'} <span style="color:#ef4444;">*</span></label>
-              <input type="text" id="colab-role" class="form-input" style="background:var(--clr-surface-3);" value="${role}" placeholder="Ej: Pesador, Operario, Caja, Administrador" required />
+              <input type="text" id="colab-role" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(role)}" placeholder="Ej: Pesador, Operario, Caja, Administrador" required />
             </div>
             <div class="form-group">
               <label class="form-label">${isEn ? 'Department' : 'Departamento'}</label>
-              <input type="text" id="colab-department" class="form-input" style="background:var(--clr-surface-3);" value="${department}" placeholder="Ej: Pesaje, Logística, Contabilidad" />
+              <input type="text" id="colab-department" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(department)}" placeholder="Ej: Pesaje, Logística, Contabilidad" />
             </div>
           </div>
           <div class="colab-grid-2">
             <div class="form-group">
               <label class="form-label">${isEn ? 'Hire Date' : 'Fecha de Contratación'}</label>
-              <input type="date" id="colab-hiredate" class="form-input" style="background:var(--clr-surface-3);" value="${hireDate}" />
+              <input type="date" id="colab-hiredate" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(hireDate)}" />
             </div>
             <div class="form-group">
               <label class="form-label">${isEn ? 'Status & Situation' : 'Estado y Situación'}</label>
@@ -894,6 +946,9 @@ function saveCollaborator() {
   }
 
   localStorage.setItem(userKey('recim_collaborators'), JSON.stringify(colabs));
+  if (typeof window.syncPushData === 'function') {
+    try { window.syncPushData(true); } catch (_) {}
+  }
 
   // Actualizar menús y vistas
   if (typeof applyModuleVisibility === 'function') {
@@ -904,16 +959,19 @@ function saveCollaborator() {
 }
 
 // ---- DAR DE BAJA ----
-function deleteCollaborator(index) {
+async function deleteCollaborator(index) {
   if (!canCurrentUserManageCollaborators()) {
     showToast('❌ No tienes permisos para realizar esta acción', 'error');
     return;
   }
-  if (!confirm('¿Estás seguro de que deseas dar de baja a este colaborador?')) return;
+  if (!(await window.AppDialog.confirm('¿Estás seguro de que deseas dar de baja a este colaborador?', 'Dar de Baja Colaborador'))) return;
 
   const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
   colabs.splice(index, 1);
   localStorage.setItem(userKey('recim_collaborators'), JSON.stringify(colabs));
+  if (typeof window.syncPushData === 'function') {
+    try { window.syncPushData(true); } catch (_) {}
+  }
   
   showToast('🗑️ Colaborador dado de baja con éxito', 'success');
   
@@ -944,6 +1002,9 @@ function hexToRgb(hex) {
 const COLLAB_TOGGLEABLE_MODULES = [
   { id: 'bitacoras', label: '🚛 Bitácoras de Recogida' },
   { id: 'facturas', label: '🧾 Facturación' },
+  { id: 'nota_credito', label: '📄 Nota de Crédito' },
+  { id: 'nota_debito', label: '📑 Nota de Débito' },
+  { id: 'manejo_dgii', label: '🏛️ Manejo DGII' },
   { id: 'codigos', label: '🏷️ Códigos de Materiales' },
   { id: 'clientes', label: '👥 Clientes' },
   { id: 'ingresos', label: '📈 Ingresos' },

@@ -38,7 +38,7 @@
 
         <!-- Versions -->
         <ApplicationDisplayVersion>1.18.0</ApplicationDisplayVersion>
-        <ApplicationVersion>8</ApplicationVersion>
+        <ApplicationVersion>9</ApplicationVersion>
 
         <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">14.2</SupportedOSPlatformVersion>
         <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">14.0</SupportedOSPlatformVersion>
@@ -87,5 +87,8 @@
         <PackageReference Include="SQLitePCLRaw.bundle_green" Version="2.1.11" />
         <PackageReference Include="Plugin.LocalNotification" Version="11.1.0" />
     </ItemGroup>
+
+    <!-- Firma fija de Release Android (archivo local fuera de Git en .signing/) -->
+    <Import Project="..\.signing\android-signing.props" Condition="Exists('..\.signing\android-signing.props')" />
 
 </Project>

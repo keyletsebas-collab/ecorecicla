@@ -9,10 +9,19 @@ let currentSearchQuery = '';
 let currentColabsPage = 1;
 const ITEMS_PER_PAGE = 5;
 
+function escapeColabHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function isCurrentUserAdminOrFounder() {
   let sessionStr = localStorage.getItem('recim_session');
   let session = {};
-  try { session = JSON.parse(sessionStr || '{}'); } catch (_) {}
+  try { session = JSON.parse(sessionStr || '{}'); } catch (_) { }
 
   if (!session.accountId || !session.email) {
     try {
@@ -20,7 +29,7 @@ function isCurrentUserAdminOrFounder() {
       if (backup && (backup.accountId || backup.email)) {
         session = { ...backup, ...session };
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   // Si no pertenece a una empresa externa (sin familyId), es el CEO / dueño independiente de su cuenta
@@ -43,14 +52,42 @@ function isCurrentUserAdminOrFounder() {
     return true;
   }
 
-  // Verificación de colaborador administrador registrado
+  // Verificación del creador/fundador de la empresa (recim_company_admin)
+  let companyAdminId = localStorage.getItem(userKey('recim_company_admin'));
+  if (companyAdminId && companyAdminId.startsWith('"') && companyAdminId.endsWith('"')) {
+    try { companyAdminId = JSON.parse(companyAdminId); } catch (_) { }
+  }
+  if (companyAdminId && session.accountId && String(companyAdminId) === String(session.accountId)) {
+    return true;
+  }
+
+  // Verificación de co-administradores y fundador promovidos en Ajustes (companyAdmins / companyFounderId)
   try {
-    const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
-    const linked = colabs.find(c => (session.accountId && c.linkedAccountId === session.accountId) || (c.email && session.email && c.email.toLowerCase() === session.email.toLowerCase()));
-    if (linked && linked.isAdminColab === true) {
+    const shared = JSON.parse(localStorage.getItem(userKey('recim_company_shared_settings')) || '{}');
+    if (shared.companyFounderId && session.accountId && String(shared.companyFounderId) === String(session.accountId)) {
       return true;
     }
-  } catch (_) {}
+    if (Array.isArray(shared.companyAdmins) && session.accountId && shared.companyAdmins.includes(session.accountId)) {
+      return true;
+    }
+  } catch (_) { }
+
+  // Verificación de colaborador registrado en la empresa
+  let linkedColab = null;
+  try {
+    const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
+    const normEmail = session.email ? session.email.trim().toLowerCase() : '';
+    linkedColab = colabs.find(c =>
+      (session.accountId && c.linkedAccountId && String(c.linkedAccountId) === String(session.accountId)) ||
+      (normEmail && c.email && c.email.trim().toLowerCase() === normEmail)
+    );
+    if (linkedColab && linkedColab.isAdminColab === true) {
+      return true;
+    }
+    if (linkedColab && linkedColab.isAdminColab !== true) {
+      return false;
+    }
+  } catch (_) { }
 
   return false;
 }
@@ -179,8 +216,10 @@ const colabStyles = `
     }
     .colab-data-table td:last-child {
       border-bottom: 0 !important;
-      justify-content: center !important;
-      padding-left: 10px !important;
+      justify-content: flex-end !important;
+      padding-left: 42% !important;
+      flex-wrap: wrap !important;
+      gap: 6px !important;
     }
     .colab-data-table td::before {
       content: attr(data-label);
@@ -223,8 +262,22 @@ async function renderCollaboratorsPage(container) {
     return;
   }
 
+  if (!isCurrentUserAdminOrFounder()) {
+    container.innerHTML = `
+      <div class="card card--elevated" style="max-width: 800px; margin: 20px auto; padding: 30px; text-align: center;">
+        <span style="font-size: 3rem; display: block; margin-bottom: 15px;">🔒</span>
+        <h3 style="margin-bottom: 10px; color: var(--clr-danger);">Acceso Restringido</h3>
+        <p style="color: var(--clr-text-muted); font-size: 0.9rem; max-width: 500px; margin: 0 auto 20px auto;">
+          ${typeof t === 'function' ? t('colab.nav_restricted') : 'Solo el fundador o un colaborador administrador puede gestionar colaboradores.'}
+        </p>
+        <button class="btn-primary" style="margin:0 auto; justify-content:center;" onclick="navigate('historial')">← Volver al Historial</button>
+      </div>
+    `;
+    return;
+  }
+
   container.innerHTML = `
-    <div id="colab-page-content" style="max-width: 980px; margin: 0 auto; padding-bottom: 40px;">
+    <div id="colab-page-content" style="max-width: 1180px; margin: 0 auto; padding-bottom: 40px;">
       <!-- El contenido dinámico de Lista o Formulario se renderiza aquí -->
     </div>
   `;
@@ -240,24 +293,24 @@ function showColabsList() {
 
   const isEn = (getSettings().language === 'en');
   const hasEditPermissions = canCurrentUserManageCollaborators();
-  
+
   contentDiv.innerHTML = `
     <div class="page-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:10px;">
       <div>
-        <h2 class="section-title" style="margin:0; font-size:1.6rem; font-weight:700;">${isEn ? 'Collaborators & Field Pairing' : 'Colaboradores & Dispositivos de Campo'}</h2>
+        <h2 class="section-title" style="margin:0; font-size:1.6rem; font-weight:700;">${t('colab.title_ops')}</h2>
         <p style="margin:4px 0 0 0; font-size:0.82rem; color:var(--clr-text-muted);">
-          Gestión de choferes/recolectores y aprovisionamiento por <strong>Pairing Code (OTP 15-30 min)</strong> para <em>Reciminsa Field</em>.
+          ${t('colab.subtitle_ops')}
         </p>
       </div>
-      <div style="display:flex; gap:10px; flex-wrap:wrap; ${hasEditPermissions ? '' : 'display:none;'}">
-        <button class="btn-secondary" onclick="navigate('telemetria')" style="gap:6px; font-size:0.85rem; font-weight:600; padding:8px 14px; border-color:rgba(16,185,129,0.4); color:#10b981;">
-          🛰️ Mapa GPS en Tiempo Real
+      <div style="display:${hasEditPermissions ? 'flex' : 'none'}; gap:10px; flex-wrap:wrap;">
+        <button class="btn-secondary" onclick="navigate('telemetria')" style="gap:6px; font-size:0.85rem; font-weight:600; padding:8px 14px; border-color:var(--clr-border-strong); color:var(--clr-primary-light);">
+          🛰️ ${t('nav.telemetria')}
         </button>
         <button class="btn-secondary" onclick="handleImportCollaborators()" style="gap:6px; font-size:0.85rem; font-weight:600; padding:8px 14px;">
-          📤 ${isEn ? 'Import' : 'Importar'}
+          📤 ${t('colab.import')}
         </button>
         <button class="btn-primary" onclick="showColabForm()" style="background-color:var(--clr-primary-light); color:#0a0f1d; gap:6px; font-size:0.85rem; font-weight:700; padding:8px 14px;">
-          ➕ ${isEn ? 'New Collaborator' : 'Nuevo Colaborador'}
+          ➕ ${t('colab.new')}
         </button>
       </div>
     </div>
@@ -267,8 +320,8 @@ function showColabsList() {
       <div style="position:relative; width: 100%; max-width: 320px;">
         <span style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--clr-text-muted); font-size:0.9rem;">🔍</span>
         <input type="text" id="colab-search-input" class="form-input" 
-               placeholder="${isEn ? 'Search by name, ID or code...' : 'Buscar por nombre, cédula o código...'}" 
-               value="${currentSearchQuery}"
+               placeholder="${t('colab.search_ph')}" 
+               value="${escapeColabHtml(currentSearchQuery)}"
                oninput="handleSearchCollaborators(this.value)" 
                style="width:100%; padding-left:36px !important; background:var(--clr-surface-3); border:1px solid var(--clr-border); border-radius:6px; font-size:0.85rem; height:38px;" />
       </div>
@@ -280,16 +333,16 @@ function showColabsList() {
     <!-- Tabla -->
     <div class="card card--elevated" style="padding:0; overflow:hidden;">
       <div style="overflow-x: auto;">
-        <table class="colab-data-table" style="width:100%; min-width:760px; border-collapse:collapse; font-size:0.85rem; white-space:nowrap;">
+        <table class="colab-data-table" style="width:100%; border-collapse:collapse; font-size:0.82rem;">
           <thead>
             <tr style="background:var(--clr-surface-2); border-bottom:1px solid var(--clr-border);">
-              <th style="text-align:left; padding:12px 16px;">${isEn ? 'Code' : 'Código'}</th>
-              <th style="text-align:left; padding:12px 16px;">${isEn ? 'National ID' : 'Cédula'}</th>
-              <th style="text-align:left; padding:12px 16px;">${isEn ? 'Full Name' : 'Nombre Completo'}</th>
-              <th style="text-align:left; padding:12px 16px;">${isEn ? 'Position' : 'Cargo'}</th>
-              <th style="text-align:left; padding:12px 16px;">Dispositivo Field (API)</th>
-              <th style="text-align:left; padding:12px 16px;">${isEn ? 'Status & Situation' : 'Estado y Situación'}</th>
-              <th style="text-align:center; padding:12px 16px; width:140px;">${isEn ? 'Actions' : 'Acciones'}</th>
+              <th style="text-align:left; padding:10px 10px; white-space:nowrap;">${t('colab.col_code')}</th>
+              <th style="text-align:left; padding:10px 10px; white-space:nowrap;">${t('colab.col_id')}</th>
+              <th style="text-align:left; padding:10px 10px;">${t('colab.col_name')}</th>
+              <th style="text-align:left; padding:10px 10px;">${t('colab.col_role')}</th>
+              <th style="text-align:left; padding:10px 10px; white-space:nowrap;">${t('colab.col_device')}</th>
+              <th style="text-align:left; padding:10px 10px; white-space:nowrap;">${t('colab.col_status')}</th>
+              <th style="text-align:center; padding:10px 10px; white-space:nowrap;">${t('colab.col_actions')}</th>
             </tr>
           </thead>
           <tbody id="colab-list-table-body">
@@ -303,7 +356,6 @@ function showColabsList() {
         <!-- Paginación dinámica -->
       </div>
     </div>
-    <div id="colab-pairing-modal-root"></div>
   `;
 
   refreshFleetDevicesCache().then(() => renderCollaboratorsTable());
@@ -323,7 +375,7 @@ function renderCollaboratorsTable() {
   let filtered = colabs;
   if (currentSearchQuery.trim() !== '') {
     const q = currentSearchQuery.toLowerCase().trim();
-    filtered = colabs.filter(c => 
+    filtered = colabs.filter(c =>
       (c.name && c.name.toLowerCase().includes(q)) ||
       (c.cedula && c.cedula.toLowerCase().includes(q)) ||
       (c.code && c.code.toLowerCase().includes(q)) ||
@@ -342,8 +394,8 @@ function renderCollaboratorsTable() {
   if (totalItems === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="6" style="text-align:center; color:var(--clr-text-muted); padding:30px;">
-          ${isEn ? 'No collaborators found matching the search.' : 'No se encontraron colaboradores que coincidan con la búsqueda.'}
+        <td colspan="7" style="text-align:center; color:var(--clr-text-muted); padding:30px;">
+          ${t('colab.no_results')}
         </td>
       </tr>
     `;
@@ -358,31 +410,34 @@ function renderCollaboratorsTable() {
     const statusText = c.status || 'ACTIVO';
     const badgeColor = statusText === 'ACTIVO' ? '#10b981' : (statusText === 'INACTIVO' ? '#ef4444' : '#f59e0b');
     const devState = getColabDeviceStatusBadge(c);
-    
+
+    const cleanColabName = (c.name || 'Sin nombre').split(' | ')[0].trim();
     html += `
       <tr style="border-bottom:1px solid var(--clr-border);">
-        <td data-label="${isEn ? 'Code' : 'Código'}" style="padding:14px 16px; font-weight:600; font-family:monospace; color:var(--clr-text-secondary);">${c.code || 'EMPL-00000'}</td>
-        <td data-label="${isEn ? 'National ID' : 'Cédula'}" style="padding:14px 16px; color:var(--clr-text);">${c.cedula || '000-0000000-0'}</td>
-        <td data-label="${isEn ? 'Full Name' : 'Nombre Completo'}" style="padding:14px 16px; font-weight:600; color:var(--clr-text); text-transform: capitalize;">${c.name || 'Sin nombre'}</td>
-        <td data-label="${isEn ? 'Position' : 'Cargo'}" style="padding:14px 16px; color:var(--clr-text-secondary);">${c.role || 'Operario'}</td>
-        <td data-label="Dispositivo Field" style="padding:14px 16px;">${devState}</td>
-        <td data-label="${isEn ? 'Status & Situation' : 'Estado y Situación'}" style="padding:14px 16px;">
+        <td data-label="${t('colab.col_code')}" style="padding:10px 10px; font-weight:600; font-family:monospace; color:var(--clr-text-secondary); white-space:nowrap;">${escapeColabHtml(c.code || 'EMPL-00000')}</td>
+        <td data-label="${t('colab.col_id')}" style="padding:10px 10px; color:var(--clr-text); white-space:nowrap;">${escapeColabHtml(c.cedula || '000-0000000-0')}</td>
+        <td data-label="${t('colab.col_name')}" style="padding:10px 10px; font-weight:600; color:var(--clr-text); text-transform: capitalize;">${escapeColabHtml(cleanColabName)}</td>
+        <td data-label="${t('colab.col_role')}" style="padding:10px 10px; color:var(--clr-text-secondary);">${escapeColabHtml(c.role || 'Operario')}</td>
+        <td data-label="${t('colab.col_device')}" style="padding:10px 10px; white-space:nowrap;">${devState}</td>
+        <td data-label="${t('colab.col_status')}" style="padding:10px 10px; white-space:nowrap;">
           <span class="badge" style="background-color:rgba(${hexToRgb(badgeColor)}, 0.15); color:${badgeColor}; font-size:0.75rem; padding:4px 8px; border-radius:4px; font-weight:700;">
             ${statusText}
           </span>
         </td>
-        <td data-label="${isEn ? 'Actions' : 'Acciones'}" style="padding:14px 16px; text-align:center; display:flex; justify-content:center; gap:6px;">
+        <td data-label="${t('colab.col_actions')}" style="padding:10px 10px; text-align:center; white-space:nowrap;">
+          <div style="display:inline-flex; align-items:center; justify-content:flex-end; gap:4px; flex-wrap:nowrap; white-space:nowrap;">
           ${hasEditPermissions ? `
-          <button class="btn-icon" onclick="openPairingCodeModal(${originalIndex})" style="background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.35); border-radius:6px; cursor:pointer; color:#10b981; font-size:0.78rem; font-weight:700; padding:4px 8px;" title="Generar Pairing Code (Reciminsa Field)">
+          <button class="btn-icon" onclick="openPairingCodeModal(${originalIndex})" style="background:var(--clr-primary-tint, rgba(16,185,129,0.14)); border:1px solid var(--clr-border-strong, rgba(16,185,129,0.35)); border-radius:6px; cursor:pointer; color:var(--clr-primary-light); font-size:0.74rem; font-weight:700; padding:4px 7px; white-space:nowrap; flex-shrink:0;" title="Generar Pairing Code (Reciminsa Field)">
             🔑 Pairing
           </button>
-          <button class="btn-icon" onclick="showColabForm(${originalIndex})" style="background:transparent; border:none; cursor:pointer; color:var(--clr-primary-light); font-size:1.1rem; padding:4px;" title="Editar">
+          <button class="btn-icon" onclick="showColabForm(${originalIndex})" style="background:transparent; border:none; cursor:pointer; color:var(--clr-primary-light); font-size:1rem; padding:3px 4px; flex-shrink:0; line-height:1;" title="Editar">
             ✏️
           </button>
-          <button class="btn-icon" onclick="deleteCollaborator(${originalIndex})" style="background:transparent; border:none; cursor:pointer; color:var(--clr-danger); font-size:1.1rem; padding:4px;" title="Dar de Baja">
+          <button class="btn-icon" onclick="deleteCollaborator(${originalIndex})" style="background:transparent; border:none; cursor:pointer; color:var(--clr-danger); font-size:1rem; padding:3px 4px; flex-shrink:0; line-height:1;" title="Dar de Baja">
             🗑️
           </button>
           ` : '<span style="color:var(--clr-text-muted);">—</span>'}
+          </div>
         </td>
       </tr>
     `;
@@ -502,21 +557,21 @@ async function showColabForm(colabIndex = null) {
           <div class="colab-grid-2" style="margin-bottom:20px;">
             <div class="form-group">
               <label class="form-label">${isEn ? 'First Name' : 'Nombres'} <span style="color:#ef4444;">*</span></label>
-              <input type="text" id="colab-first-name" class="form-input" style="background:var(--clr-surface-3);" value="${firstName}" placeholder="Ingresa nombres" required />
+              <input type="text" id="colab-first-name" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(firstName)}" placeholder="Ingresa nombres" required />
             </div>
             <div class="form-group">
               <label class="form-label">${isEn ? 'Last Name' : 'Apellidos'} <span style="color:#ef4444;">*</span></label>
-              <input type="text" id="colab-last-name" class="form-input" style="background:var(--clr-surface-3);" value="${lastName}" placeholder="Ingresa apellidos" required />
+              <input type="text" id="colab-last-name" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(lastName)}" placeholder="Ingresa apellidos" required />
             </div>
           </div>
           <div class="colab-grid-2" style="margin-bottom:20px;">
             <div class="form-group">
               <label class="form-label">${isEn ? 'National ID (Cédula)' : 'Cédula'} <span style="color:#ef4444;">*</span></label>
-              <input type="text" id="colab-cedula" class="form-input" style="background:var(--clr-surface-3);" value="${cedula}" placeholder="001-0000000-1" required />
+              <input type="text" id="colab-cedula" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(cedula)}" placeholder="001-0000000-1" required />
             </div>
             <div class="form-group">
               <label class="form-label">${isEn ? 'Internal Code' : 'Código Interno'}</label>
-              <input type="text" id="colab-code" class="form-input" style="background:var(--clr-surface-2); opacity:0.7; pointer-events:none;" value="${nextCode}" readonly />
+              <input type="text" id="colab-code" class="form-input" style="background:var(--clr-surface-2); opacity:0.7; pointer-events:none;" value="${escapeColabHtml(nextCode)}" readonly />
             </div>
           </div>
 
@@ -539,7 +594,7 @@ async function showColabForm(colabIndex = null) {
             <div class="form-group">
               <label class="form-label">${isEn ? 'Birth Date' : 'Fecha Nacimiento'}</label>
               <div style="position:relative;">
-                <input type="date" id="colab-birthdate" class="form-input" style="background:var(--clr-surface-3); width:100%;" value="${birthDate}" />
+                <input type="date" id="colab-birthdate" class="form-input" style="background:var(--clr-surface-3); width:100%;" value="${escapeColabHtml(birthDate)}" />
               </div>
             </div>
           </div>
@@ -572,20 +627,20 @@ async function showColabForm(colabIndex = null) {
           <div class="colab-grid-2" style="margin-bottom:20px;">
             <div class="form-group">
               <label class="form-label">${isEn ? 'Telephone' : 'Teléfono'}</label>
-              <input type="text" id="colab-phone" class="form-input" style="background:var(--clr-surface-3);" value="${phone}" placeholder="Ej: 809-555-0199" />
+              <input type="text" id="colab-phone" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(phone)}" placeholder="Ej: 809-555-0199" />
             </div>
             <div class="form-group">
               <label class="form-label">${isEn ? 'Mobile' : 'Celular'}</label>
-              <input type="text" id="colab-mobile" class="form-input" style="background:var(--clr-surface-3);" value="${mobile}" placeholder="Ej: 829-555-0200" />
+              <input type="text" id="colab-mobile" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(mobile)}" placeholder="Ej: 829-555-0200" />
             </div>
           </div>
           <div class="form-group" style="margin-bottom:20px;">
             <label class="form-label">${isEn ? 'Email Address' : 'Correo Electrónico'}</label>
-            <input type="email" id="colab-email" class="form-input" style="background:var(--clr-surface-3);" value="${email}" placeholder="colaborador@empresa.com" />
+            <input type="email" id="colab-email" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(email)}" placeholder="colaborador@empresa.com" />
           </div>
           <div class="form-group">
             <label class="form-label">${isEn ? 'Home Address' : 'Dirección'}</label>
-            <textarea id="colab-address" class="form-input" style="background:var(--clr-surface-3); height:80px; resize:none; padding:10px;" placeholder="Dirección residencial completa">${address}</textarea>
+            <textarea id="colab-address" class="form-input" style="background:var(--clr-surface-3); height:80px; resize:none; padding:10px;" placeholder="Dirección residencial completa">${escapeColabHtml(address)}</textarea>
           </div>
         </div>
 
@@ -597,11 +652,11 @@ async function showColabForm(colabIndex = null) {
           <div class="colab-grid-2" style="margin-bottom:20px;">
             <div class="form-group">
               <label class="form-label">${isEn ? 'Position / Cargo' : 'Cargo / Puesto'} <span style="color:#ef4444;">*</span></label>
-              <input type="text" id="colab-role" class="form-input" style="background:var(--clr-surface-3);" value="${role}" placeholder="Ej: Pesador, Operario, Caja, Administrador" required />
+              <input type="text" id="colab-role" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(role)}" placeholder="Ej: Pesador, Operario, Caja, Administrador" required />
             </div>
             <div class="form-group">
               <label class="form-label">${isEn ? 'Department' : 'Departamento'}</label>
-              <input type="text" id="colab-department" class="form-input" style="background:var(--clr-surface-3);" value="${department}" placeholder="Ej: Pesaje, Logística, Contabilidad" />
+              <input type="text" id="colab-department" class="form-input" style="background:var(--clr-surface-3);" value="${escapeColabHtml(department)}" placeholder="Ej: Pesaje, Logística, Contabilidad" />
             </div>
           </div>
           <div class="colab-grid-2">
@@ -677,7 +732,7 @@ async function showColabForm(colabIndex = null) {
 
 function switchColabTab(tabName) {
   activeFormTab = tabName;
-  
+
   // Actualizar botones de pestañas
   const tabButtons = document.querySelectorAll('.colab-tab-btn');
   tabButtons.forEach(btn => {
@@ -836,7 +891,7 @@ function saveCollaborator() {
   if (currentEditingIndex === null) {
     // NUEVO
     const code = generateNextEmployeeCode(colabs);
-    
+
     // Evitar nombres duplicados
     if (colabs.some(c => c.name.toLowerCase() === name.toLowerCase())) {
       showToast('❌ Ya existe un colaborador con este nombre', 'error');
@@ -911,6 +966,9 @@ function saveCollaborator() {
   }
 
   localStorage.setItem(userKey('recim_collaborators'), JSON.stringify(colabs));
+  if (typeof window.syncPushData === 'function') {
+    try { window.syncPushData(true); } catch (_) {}
+  }
 
   // Actualizar menús y vistas
   if (typeof applyModuleVisibility === 'function') {
@@ -921,19 +979,22 @@ function saveCollaborator() {
 }
 
 // ---- DAR DE BAJA ----
-function deleteCollaborator(index) {
+async function deleteCollaborator(index) {
   if (!canCurrentUserManageCollaborators()) {
     showToast('❌ No tienes permisos para realizar esta acción', 'error');
     return;
   }
-  if (!confirm('¿Estás seguro de que deseas dar de baja a este colaborador?')) return;
+  if (!(await window.AppDialog.confirm('¿Estás seguro de que deseas dar de baja a este colaborador?', 'Dar de Baja Colaborador'))) return;
 
   const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
   colabs.splice(index, 1);
   localStorage.setItem(userKey('recim_collaborators'), JSON.stringify(colabs));
-  
+  if (typeof window.syncPushData === 'function') {
+    try { window.syncPushData(true); } catch (_) {}
+  }
+
   showToast('🗑️ Colaborador dado de baja con éxito', 'success');
-  
+
   if (typeof applyModuleVisibility === 'function') {
     applyModuleVisibility();
   }
@@ -978,6 +1039,7 @@ function canCurrentUserManageCollaborators() {
 // ============================================================================
 let _fleetDevicesCache = [];
 let _pairingCountdownTimer = null;
+const _sessionIssuedOtpByColab = new Map();
 
 function _getActiveOpsDbId() {
   try {
@@ -989,16 +1051,20 @@ function _getActiveOpsDbId() {
   }
 }
 
+function _opsColabApi(path) {
+  return typeof window.getOpsApiUrl === 'function' ? window.getOpsApiUrl(path) : path;
+}
+
 async function refreshFleetDevicesCache() {
   try {
     const dbId = _getActiveOpsDbId();
-    const res = await fetch(`/api/v1/ops/fleet?db_id=${encodeURIComponent(dbId)}`);
+    const res = await fetch(_opsColabApi(`/api/v1/ops/fleet?db_id=${encodeURIComponent(dbId)}`));
     if (!res.ok) return _fleetDevicesCache;
     const data = await res.json();
     if (Array.isArray(data.devices)) {
       _fleetDevicesCache = data.devices;
     }
-  } catch (_) {}
+  } catch (_) { }
   return _fleetDevicesCache;
 }
 
@@ -1010,17 +1076,22 @@ function getColabDeviceStatusBadge(colab) {
     return `<span style="font-size:0.75rem; color:var(--clr-text-muted);">⚪ Sin vincular</span>`;
   }
 
-  // Si tiene un Pairing Code activo en espera de ingreso en Reciminsa Field
-  if (dev.pairing_code && dev.pairing_expires_at && new Date(dev.pairing_expires_at).getTime() > Date.now()) {
-    return `<span style="background:rgba(245,158,11,0.16); color:#fbbf24; padding:4px 8px; border-radius:4px; font-size:0.74rem; font-weight:700; font-family:monospace;">🔑 OTP: ${dev.pairing_code}</span>`;
+  // Si tiene un Pairing Code activo (hash SHA-256 con vigencia estricta de 15 min)
+  if (dev.has_active_pairing && dev.pairing_expires_at && new Date(dev.pairing_expires_at).getTime() > Date.now()) {
+    return `<span style="background:rgba(245,158,11,0.16); color:#fbbf24; padding:4px 8px; border-radius:4px; font-size:0.74rem; font-weight:700; font-family:monospace;">🔑 OTP Activo (15m)</span>`;
   }
 
   if (dev.is_paired) {
-    if (dev.is_connected) {
-      return `<span style="background:rgba(16,185,129,0.15); color:#10b981; padding:4px 8px; border-radius:4px; font-size:0.74rem; font-weight:700;" title="ANDROID_ID: ${dev.android_id} | Hace ${dev.delta_seconds || 0}s">🟢 En ruta (${dev.delta_seconds ?? 0}s)</span>`;
+    if (dev.en_turno === false || dev.estado_conexion === 'FUERA_DE_TURNO') {
+      return `<span style="background:rgba(59,130,246,0.16); color:#60a5fa; padding:4px 8px; border-radius:4px; font-size:0.74rem; font-weight:700;" title="ANDROID_ID: ${dev.android_id}">🔵 Fuera de turno</span>`;
     }
-    const mins = dev.delta_seconds ? Math.floor(dev.delta_seconds / 60) : '?';
-    return `<span style="background:rgba(239,68,68,0.15); color:#f87171; padding:4px 8px; border-radius:4px; font-size:0.74rem; font-weight:700;" title="ANDROID_ID: ${dev.android_id} | Última señal hace ${mins} min">🔴 Sin señal (&gt;60s)</span>`;
+    if (dev.is_connected || dev.estado_conexion === 'CONECTADO') {
+      const secs = dev.segundos_sin_senal ?? dev.delta_seconds ?? 0;
+      return `<span style="background:rgba(16,185,129,0.15); color:#10b981; padding:4px 8px; border-radius:4px; font-size:0.74rem; font-weight:700;" title="ANDROID_ID: ${dev.android_id} | Hace ${secs}s">🟢 En ruta (${secs}s)</span>`;
+    }
+    const secs = dev.segundos_sin_senal ?? dev.delta_seconds;
+    const mins = secs ? Math.max(1, Math.floor(secs / 60)) : '?';
+    return `<span style="background:rgba(239,68,68,0.15); color:#f87171; padding:4px 8px; border-radius:4px; font-size:0.74rem; font-weight:700;" title="ANDROID_ID: ${dev.android_id} | Sin señal hace ${mins} min">🔴 Sin señal (${mins}m)</span>`;
   }
 
   return `<span style="font-size:0.75rem; color:var(--clr-text-muted);">⚪ Sin vincular</span>`;
@@ -1039,19 +1110,23 @@ async function openPairingCodeModal(colabIndex) {
   if (!modalRoot) {
     modalRoot = document.createElement('div');
     modalRoot.id = 'colab-pairing-modal-root';
+  }
+  if (modalRoot.parentElement !== document.body) {
     document.body.appendChild(modalRoot);
   }
 
-  const hasActiveOtp = dev && dev.pairing_code && dev.pairing_expires_at && new Date(dev.pairing_expires_at).getTime() > Date.now();
+  const cachedOtp = _sessionIssuedOtpByColab.get(extId);
+  const hasActiveOtp = Boolean(dev && dev.has_active_pairing && dev.pairing_expires_at && new Date(dev.pairing_expires_at).getTime() > Date.now());
+  const displayOtp = hasActiveOtp ? (cachedOtp || 'HASH SHA-256 ACTIVO') : 'REC-000000';
 
   modalRoot.innerHTML = `
-    <div style="position:fixed; inset:0; background:rgba(0,0,0,0.75); backdrop-filter:blur(4px); z-index:9999; display:flex; align-items:center; justify-content:center; padding:16px;">
-      <div class="card card--elevated" style="max-width:520px; width:100%; padding:24px; border:1px solid rgba(16,185,129,0.35); background:var(--clr-surface-2);">
+    <div style="position:fixed; inset:0; background:rgba(0,0,0,0.75); backdrop-filter:blur(4px); z-index:10050; display:flex; align-items:center; justify-content:center; padding:16px; overflow-y:auto;">
+      <div class="card card--elevated" style="max-width:560px; width:100%; max-height:calc(100dvh - 32px); overflow-y:auto; padding:24px; border:1px solid var(--clr-border-strong); background:var(--clr-surface-2);">
         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:14px;">
           <div>
             <h3 style="margin:0; font-size:1.18rem; color:var(--clr-primary-light);">🔑 Vinculación por Código (Pairing sin Login)</h3>
             <p style="margin:4px 0 0 0; font-size:0.82rem; color:var(--clr-text-muted);">
-              Colaborador: <strong style="color:var(--clr-text);">${colab.name}</strong> (${colab.code || 'S/C'})
+              Colaborador: <strong style="color:var(--clr-text);">${escapeColabHtml(colab.name)}</strong> (${escapeColabHtml(colab.code || 'S/C')})
             </p>
           </div>
           <button onclick="closePairingCodeModal()" style="background:none; border:none; color:var(--clr-text-muted); font-size:1.2rem; cursor:pointer;">✕</button>
@@ -1062,9 +1137,9 @@ async function openPairingCodeModal(colabIndex) {
           <div style="font-weight:700; margin-bottom:6px; color:var(--clr-text-secondary);">📱 Estado de Hardware Vinculado (ANDROID_ID)</div>
           ${dev && dev.is_paired ? `
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-              <div><span style="color:var(--clr-text-muted);">ANDROID_ID:</span> <code style="color:#10b981;">${dev.android_id}</code></div>
-              <div><span style="color:var(--clr-text-muted);">Modelo:</span> <strong>${dev.device_model || 'Android'}</strong></div>
-              <div><span style="color:var(--clr-text-muted);">Estado GPS (60s):</span> <strong>${dev.is_connected ? '🟢 Conectado / En ruta' : '🔴 Desconectado / Sin señal'}</strong></div>
+              <div><span style="color:var(--clr-text-muted);">ANDROID_ID:</span> <code style="color:#10b981;">${escapeColabHtml(dev.android_id)}</code></div>
+              <div><span style="color:var(--clr-text-muted);">Modelo:</span> <strong>${escapeColabHtml(dev.device_model || 'Android')}</strong></div>
+              <div><span style="color:var(--clr-text-muted);">Estado GPS (60s):</span> <strong>${dev.en_turno === false ? '🔵 Fuera de turno' : (dev.is_connected ? '🟢 Conectado / En ruta' : '🔴 Desconectado / Sin señal')}</strong></div>
               <div><span style="color:var(--clr-text-muted);">Último paquete:</span> <span>${dev.last_seen_at ? new Date(dev.last_seen_at).toLocaleTimeString() : 'N/A'}</span></div>
             </div>
             <div style="margin-top:10px; text-align:right;">
@@ -1077,16 +1152,14 @@ async function openPairingCodeModal(colabIndex) {
           `}
         </div>
 
-        <!-- Generador de Pairing Code con TTL de 15 a 30 minutos -->
+        <!-- Generador de Pairing Code con Vigencia Estricta de 15 minutos (Sección 2.1.1 v2.0) -->
         <div style="margin-bottom:16px;">
-          <label class="form-label" style="font-size:0.8rem;">Tiempo de Vida (TTL Estricto: 15 a 30 minutos)</label>
-          <div style="display:flex; gap:10px; align-items:center;">
-            <select id="pairing-ttl-select" class="form-select" style="background:var(--clr-surface-3); flex:1;">
-              <option value="15">15 minutos (TTL Mínimo)</option>
-              <option value="20" selected>20 minutos (Recomendado)</option>
-              <option value="30">30 minutos (TTL Máximo)</option>
+          <label class="form-label" style="font-size:0.8rem;">Vigencia Estricta de Seguridad (Sección 2.1.1: 15 minutos / SHA-256 64 hex)</label>
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <select id="pairing-ttl-select" class="form-select" style="background:var(--clr-surface-3); flex:1 1 220px; min-width:200px; white-space:nowrap;" disabled>
+              <option value="15" selected>15 minutos (Vigencia estricta v2.0)</option>
             </select>
-            <button type="button" class="btn-primary" onclick="generateColabPairingCode(${colabIndex})" style="background:var(--clr-primary-light); color:#0a0f1d; font-weight:700; padding:9px 16px; white-space:nowrap;">
+            <button type="button" class="btn-primary" onclick="generateColabPairingCode(${colabIndex})" style="background:var(--clr-primary-light); color:#0a0f1d; font-weight:700; padding:9px 16px; white-space:nowrap; flex:1 1 auto;">
               ⚡ Generar Pairing Code
             </button>
           </div>
@@ -1098,7 +1171,7 @@ async function openPairingCodeModal(colabIndex) {
             Código Único de Activación (Ingresar en Reciminsa Field)
           </div>
           <div id="pairing-code-value" style="font-size:2rem; font-weight:800; font-family:monospace; letter-spacing:0.12em; color:#10b981; margin:6px 0;">
-            ${hasActiveOtp ? dev.pairing_code : 'REC-000000'}
+            ${displayOtp}
           </div>
           <div id="pairing-code-countdown" style="font-size:0.82rem; color:#fbbf24; font-weight:600; margin-bottom:12px;">
             Expira en --:--
@@ -1160,22 +1233,25 @@ async function generateColabPairingCode(colabIndex) {
   const colab = colabs[colabIndex];
   if (!colab) return;
 
-  const ttlSelect = document.getElementById('pairing-ttl-select');
-  const ttlMinutes = ttlSelect ? Number(ttlSelect.value) : 20;
+  const ttlMinutes = 15;
   const session = JSON.parse(localStorage.getItem('recim_session') || '{}');
+  const settings = typeof getSettings === 'function' ? getSettings() : {};
   const dbId = _getActiveOpsDbId();
 
-  // Enviar también los catálogos activos de la empresa (Materiales, Clientes, Colaboradores) para sincronización inicial (POST /api/v1/auth/sync)
+  // Enviar también los catálogos activos de la empresa (Materiales, Precios, Clientes, Colaboradores) para sincronización inicial
   const materiales = JSON.parse(localStorage.getItem(userKey('recim_material_codes')) || '[]');
   const clientes = JSON.parse(localStorage.getItem(userKey('recim_clients')) || '[]');
+  const precios = JSON.parse(localStorage.getItem(userKey('recim_market_prices')) || '{}');
 
   try {
-    const res = await fetch('/api/v1/ops/pairing-code', {
+    const res = await fetch(_opsColabApi('/api/v1/ops/pairing-code'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         db_id: dbId,
         family_id: session.familyId || null,
+        empresa_nombre: settings.companyName || settings.businessName || 'RECIMINSA S.R.L.',
+        empresa_rnc: settings.companyRnc || settings.rnc || '',
         ttl_minutes: ttlMinutes,
         colaborador: {
           id: colab.id,
@@ -1189,7 +1265,10 @@ async function generateColabPairingCode(colabIndex) {
         catalogs: {
           materiales,
           clientes,
-          colaboradores: colabs
+          precios,
+          colaboradores: colabs,
+          full_replace_materiales: materiales.length > 0,
+          full_replace_clientes: clientes.length > 0
         }
       })
     });
@@ -1199,6 +1278,9 @@ async function generateColabPairingCode(colabIndex) {
       showToast('❌ ' + (data.error || 'No se pudo generar el Pairing Code'), 'error');
       return;
     }
+
+    const extId = String(colab.id || colab.code || '');
+    _sessionIssuedOtpByColab.set(extId, data.pairing_code);
 
     const box = document.getElementById('pairing-code-display-box');
     const codeEl = document.getElementById('pairing-code-value');
@@ -1230,11 +1312,11 @@ async function revokeColabFieldDevice(colabIndex) {
   const colabs = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
   const colab = colabs[colabIndex];
   if (!colab) return;
-  if (!confirm(`¿Revocar el token criptográfico y desvincular el dispositivo móvil de ${colab.name}?`)) return;
+  if (!(await window.AppDialog.confirm(`¿Revocar el token criptográfico y desvincular el dispositivo móvil de ${colab.name}?`, 'Revocar Dispositivo'))) return;
 
   try {
     const dbId = _getActiveOpsDbId();
-    const res = await fetch('/api/v1/ops/revoke-device', {
+    const res = await fetch(_opsColabApi('/api/v1/ops/revoke-device'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1265,8 +1347,37 @@ window.handleImportCollaborators = handleImportCollaborators;
 window.isCurrentUserAdminOrFounder = isCurrentUserAdminOrFounder;
 window.changeColabsPage = changeColabsPage;
 window.canCurrentUserManageCollaborators = canCurrentUserManageCollaborators;
+async function pushOpsCatalogsToFieldApi() {
+  try {
+    const session = JSON.parse(localStorage.getItem('recim_session') || '{}');
+    const dbId = _getActiveOpsDbId();
+    const materiales = JSON.parse(localStorage.getItem(userKey('recim_material_codes')) || '[]');
+    const clientes = JSON.parse(localStorage.getItem(userKey('recim_clients')) || '[]');
+    const precios = JSON.parse(localStorage.getItem(userKey('recim_market_prices')) || '{}');
+    const colaboradores = JSON.parse(localStorage.getItem(userKey('recim_collaborators')) || '[]');
+
+    await fetch(_opsColabApi('/api/v1/ops/catalogs/sync'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        db_id: dbId,
+        family_id: session.familyId || null,
+        catalogs: {
+          materiales,
+          clientes,
+          precios,
+          colaboradores,
+          full_replace_materiales: materiales.length > 0,
+          full_replace_clientes: clientes.length > 0
+        }
+      })
+    });
+  } catch (_) { }
+}
+
 window.openPairingCodeModal = openPairingCodeModal;
 window.closePairingCodeModal = closePairingCodeModal;
 window.generateColabPairingCode = generateColabPairingCode;
 window.copyActivePairingCode = copyActivePairingCode;
 window.revokeColabFieldDevice = revokeColabFieldDevice;
+window.pushOpsCatalogsToFieldApi = pushOpsCatalogsToFieldApi;

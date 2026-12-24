@@ -11,6 +11,38 @@
     const LOG_STORAGE_KEY = 'recim_app_logs_v1';
     const MAX_LOGS = 500;
 
+    function serializeLogValue(val) {
+        if (val === null) return 'null';
+        if (val === undefined) return 'undefined';
+        if (typeof val === 'string') return val;
+        if (val instanceof Error) {
+            const name = (val.name && val.name !== 'Error') ? val.name : '';
+            const base = [name, val.message || ''].filter(Boolean).join(': ') || val.toString();
+            const extra = [];
+            if (val.code) extra.push(`code=${val.code}`);
+            if (val.details) extra.push(`details=${val.details}`);
+            if (val.hint) extra.push(`hint=${val.hint}`);
+            return extra.length ? `${base} (${extra.join(', ')})` : base;
+        }
+        if (typeof val === 'object') {
+            if (val.message || val.error_description || val.details || val.hint || val.code) {
+                const msg = val.message || val.error_description || val.details || val.hint || '';
+                const code = val.code ? `[${val.code}] ` : '';
+                const extra = [
+                    val.details && val.details !== msg ? val.details : '',
+                    val.hint && val.hint !== msg ? val.hint : ''
+                ].filter(Boolean).join(' | ');
+                return `${code}${msg}${extra ? ' (' + extra + ')' : ''}`.trim();
+            }
+            try {
+                const json = JSON.stringify(val);
+                if (json && json !== '{}') return json;
+            } catch (_) {}
+            return Object.prototype.toString.call(val);
+        }
+        return String(val);
+    }
+
     class AppLoggerService {
         constructor() {
             this.logs = this.loadLogs();
@@ -43,8 +75,8 @@
                 timeString: new Date().toLocaleTimeString(),
                 level: level.toUpperCase(), // INFO, WARN, ERROR, SUCCESS, DEBUG
                 category: (category || 'SYS').toUpperCase(),
-                message: typeof message === 'object' ? JSON.stringify(message) : String(message),
-                data: data ? (typeof data === 'object' ? JSON.stringify(data) : String(data)) : null
+                message: serializeLogValue(message),
+                data: (data !== null && data !== undefined) ? serializeLogValue(data) : null
             };
 
             this.logs.push(entry);
@@ -115,17 +147,19 @@
             const origWarn = console.warn;
 
             console.error = function (...args) {
+                const formatted = args.map(a => (a && typeof a === 'object') ? serializeLogValue(a) : a);
                 try {
-                    self.error('CONSOLE', args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' '));
+                    self.error('CONSOLE', args.map(serializeLogValue).join(' '));
                 } catch (_) {}
-                if (origErr) origErr.apply(console, args);
+                if (origErr) origErr.apply(console, formatted);
             };
 
             console.warn = function (...args) {
+                const formatted = args.map(a => (a && typeof a === 'object') ? serializeLogValue(a) : a);
                 try {
-                    self.warn('CONSOLE', args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' '));
+                    self.warn('CONSOLE', args.map(serializeLogValue).join(' '));
                 } catch (_) {}
-                if (origWarn) origWarn.apply(console, args);
+                if (origWarn) origWarn.apply(console, formatted);
             };
 
             window.addEventListener('error', (e) => {
@@ -133,7 +167,7 @@
             });
 
             window.addEventListener('unhandledrejection', (e) => {
-                self.error('PROMISE', `Promesa no manejada: ${e.reason}`);
+                self.error('PROMISE', `Promesa no manejada: ${serializeLogValue(e.reason)}`);
             });
         }
     }
@@ -180,7 +214,7 @@
             document.body.appendChild(overlay);
         }
 
-        show({ title = 'Mensaje del Sistema', message = '', type = 'info', confirmText = 'Aceptar', cancelText = 'Cancelar', showCancel = false, isPrompt = false, defaultValue = '' }) {
+        show({ title = 'Mensaje del Sistema', message = '', type = 'info', confirmText = 'Aceptar', cancelText = 'Cancelar', showCancel = false, isPrompt = false, defaultValue = '', allowHtml = false }) {
             return new Promise((resolve) => {
                 this.initDOM();
 
@@ -201,7 +235,11 @@
                 const cancelBtn = document.getElementById('native-dialog-cancel-btn');
 
                 titleEl.textContent = title;
-                bodyEl.innerHTML = message.replace(/\n/g, '<br>');
+                const rawMsg = String(message ?? '');
+                const safeMsg = allowHtml
+                    ? rawMsg
+                    : rawMsg.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+                bodyEl.innerHTML = safeMsg.replace(/\n/g, '<br>');
 
                 iconBg.className = 'native-dialog-icon-wrapper ' + type;
                 if (type === 'danger' || type === 'error') {
@@ -290,11 +328,12 @@
         }
 
         confirm(message, title = 'Confirmar Acción') {
-            window.AppLogger.info('MSG', `Confirmación solicitada: ${message}`);
-            const isDanger = message.includes('ELIMINAR') || message.includes('IRREVERSIBLE') || message.includes('borrar') || message.includes('Baja') || message.includes('Revocar');
+            const msgStr = String(message || '');
+            window.AppLogger.info('MSG', `Confirmación solicitada: ${msgStr}`);
+            const isDanger = /eliminar|irreversible|borrar|baja|revocar|destruir|delete|destroy|remove/i.test(msgStr);
             return this.show({
                 title,
-                message,
+                message: msgStr,
                 type: isDanger ? 'danger' : 'warning',
                 confirmText: isDanger ? 'Sí, continuar' : 'Aceptar',
                 cancelText: 'Cancelar',

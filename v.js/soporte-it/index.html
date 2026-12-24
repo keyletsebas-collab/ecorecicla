@@ -5,6 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
   <title>Soporte IT - Reciminsaap</title>
+  <link rel="icon" type="image/png" href="../icon-192.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -145,7 +146,7 @@
 
       <!-- Preview de imagen (oculto por defecto) -->
       <div id="image-preview-container" class="hidden" style="padding:10px; background:var(--clr-surface-2); border-top:1px solid var(--clr-border); display:flex; align-items:center; gap:10px;">
-        <img id="image-preview-img" src="" alt="Vista previa" style="height:50px; border-radius:4px; border:1px solid var(--clr-border);">
+        <img id="image-preview-img" class="hidden" alt="Vista previa" style="height:50px; border-radius:4px; border:1px solid var(--clr-border);">
         <button type="button" class="btn-icon" style="color:var(--clr-danger);" onclick="clearImageAttachment()">✕ Cancelar</button>
       </div>
 
@@ -167,7 +168,7 @@
   <!-- Image Viewer Modal -->
   <div id="image-viewer-modal" class="modal-overlay hidden" style="z-index: 9999; background: rgba(0,0,0,0.9); display:flex; justify-content:center; align-items:center;" onclick="closeImageViewer()">
     <button type="button" class="btn-icon" style="position: absolute; top: 20px; right: 20px; color: white; font-size: 2rem; background: rgba(0,0,0,0.5); border-radius: 50%; width: 50px; height: 50px; z-index: 10000; cursor:pointer;" onclick="closeImageViewer()">✕</button>
-    <img id="image-viewer-img" src="" alt="Vista previa en grande" style="max-width: 95vw; max-height: 95vh; object-fit: contain; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.5);" onclick="event.stopPropagation()">
+    <img id="image-viewer-img" class="hidden" alt="Vista previa en grande" style="max-width: 95vw; max-height: 95vh; object-fit: contain; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.5);" onclick="event.stopPropagation()">
   </div>
 
   <!-- Scripts -->

@@ -25,6 +25,12 @@
   padding: 0;
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
 body {
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background: radial-gradient(circle at top, #0f2922 0%, var(--bg-dark) 55%);
@@ -48,6 +54,7 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   padding: 14px 16px;
   background: rgba(15, 23, 42, 0.9);
   border: 1px solid var(--border);
@@ -60,11 +67,18 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.field-brand > div {
+  min-width: 0;
 }
 
 .field-brand-badge {
   width: 38px;
   height: 38px;
+  flex-shrink: 0;
   border-radius: 10px;
   background: rgba(16, 185, 129, 0.16);
   border: 1px solid rgba(16, 185, 129, 0.4);
@@ -84,6 +98,7 @@ body {
   font-size: 0.72rem;
   color: var(--primary);
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 /* Cards */
@@ -180,12 +195,13 @@ body {
   font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 /* Telemetry Status Bar */
 .telemetry-bar {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
   padding: 10px 12px;
   background: rgba(16, 185, 129, 0.08);
@@ -193,6 +209,11 @@ body {
   border-radius: 10px;
   margin-bottom: 14px;
   font-size: 0.76rem;
+}
+
+.telemetry-bar > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .pill-badge {
@@ -203,6 +224,8 @@ body {
   border-radius: 999px;
   font-size: 0.72rem;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pill-badge--green {
@@ -222,6 +245,7 @@ body {
   border: 1px solid var(--border);
   margin-bottom: 8px;
   font-size: 0.8rem;
+  overflow-wrap: anywhere;
 }
 
 .toast-field {
@@ -238,5 +262,49 @@ body {
   font-weight: 600;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
   z-index: 9999;
+  max-width: calc(100vw - 24px);
+  text-align: center;
+}
+
+@media (max-width: 440px) {
+  .field-shell {
+    padding: 12px 10px 32px;
+  }
+
+  .field-topbar {
+    padding: 11px 12px;
+    gap: 8px;
+  }
+
+  .field-brand-badge {
+    width: 34px;
+    height: 34px;
+    font-size: 1.1rem;
+  }
+
+  .field-brand h1 {
+    font-size: 0.96rem;
+  }
+
+  .field-brand p {
+    font-size: 0.66rem;
+  }
+
+  .pill-badge {
+    padding: 3px 8px;
+    font-size: 0.68rem;
+  }
+
+  .field-card {
+    padding: 14px;
+  }
+
+  .telemetry-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .telemetry-bar > div:last-child {
+    text-align: left !important;
+  }
 }
 

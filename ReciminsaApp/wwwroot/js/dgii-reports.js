@@ -167,7 +167,7 @@ function renderManejoDgiiPage(container) {
           <span style="font-size: 1rem;">📅</span>
           <label class="dgii-period-label" for="dgii-period-picker">Período Fiscal:</label>
           <input type="month" id="dgii-period-picker" class="dgii-period-input" value="${monthValue}" onchange="onDgiiPeriodChange(this.value)" />
-          <button type="button" class="btn-secondary" onclick="toggleDgiiAllPeriods()" style="padding:4px 10px; font-size:0.76rem; font-weight:700; border-radius:6px; ${currentDgiiPeriod === 'ALL' ? 'background:#10b981; color:#fff; border-color:#10b981;' : ''}">
+          <button type="button" class="btn-secondary" onclick="toggleDgiiAllPeriods()" style="padding:4px 10px; font-size:0.76rem; font-weight:700; border-radius:6px; ${currentDgiiPeriod === 'ALL' ? 'background:var(--clr-primary); color:#fff; border-color:var(--clr-primary);' : ''}">
             ${currentDgiiPeriod === 'ALL' ? '✓ Todos los meses' : 'Ver Todos'}
           </button>
         </div>
@@ -461,7 +461,7 @@ function renderDgii606(container) {
   container.innerHTML = `
     <div class="card" style="margin-bottom: 20px; width:100%; box-sizing:border-box;">
       <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
-        <div style="min-width:240px; flex:1;">
+        <div style="min-width:0; flex:1 1 220px;">
           <h3 class="card-title">Formato 606: Compras de Bienes y Servicios</h3>
           <p class="card-subtitle">Período Fiscal: <b>${currentDgiiPeriod}</b> | Total Registros: <b>${records.length}</b></p>
         </div>
@@ -627,7 +627,7 @@ function getDgii607Records() {
       nombre_cliente: clientName,
       tipo_identificacion: tipoId,
       ncf: cn.ncf || '',
-      ncf_modificado: cn.ncfMod || cn.invoiceNcf || '',
+      ncf_modificado: cn.ncfModified || cn.ncfMod || cn.invoiceNcf || '',
       tipo_ingreso: '01',
       fecha_comprobante: normDate.replace(/\D/g, ''),
       fecha_retencion: '',
@@ -664,7 +664,7 @@ function getDgii607Records() {
       nombre_cliente: clientName,
       tipo_identificacion: tipoId,
       ncf: dn.ncf || '',
-      ncf_modificado: dn.ncfMod || dn.invoiceNcf || '',
+      ncf_modificado: dn.ncfModified || dn.ncfMod || dn.invoiceNcf || '',
       tipo_ingreso: '01',
       fecha_comprobante: normDate.replace(/\D/g, ''),
       fecha_retencion: '',
@@ -739,7 +739,7 @@ function renderDgii607(container) {
   container.innerHTML = `
     <div class="card" style="margin-bottom: 20px; width:100%; box-sizing:border-box;">
       <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
-        <div style="min-width:240px; flex:1;">
+        <div style="min-width:0; flex:1 1 220px;">
           <h3 class="card-title">Formato 607: Ventas de Bienes y Servicios</h3>
           <p class="card-subtitle">Período Fiscal: <b>${currentDgiiPeriod}</b> | Facturas emitidas: <b>${records.length}</b></p>
         </div>
@@ -839,7 +839,7 @@ function renderDgii608(container) {
   container.innerHTML = `
     <div class="card" style="margin-bottom: 20px; width:100%; box-sizing:border-box;">
       <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
-        <div style="min-width:240px; flex:1;">
+        <div style="min-width:0; flex:1 1 220px;">
           <h3 class="card-title">Formato 608: Comprobantes Fiscales Anulados (Serie B)</h3>
           <p class="card-subtitle">Registro legal de NCFs anulados por deterioro, error o duplicidad | Período: <b>${currentDgiiPeriod}</b></p>
         </div>
@@ -927,8 +927,11 @@ function openAddCancelledNcfModal() {
   renderCurrentDgiiContent();
 }
 
-function deleteCancelledNcf(index) {
-  if (!confirm('¿Deseas eliminar este registro de anulación?')) return;
+async function deleteCancelledNcf(index) {
+  const ok = (window.AppDialog && typeof window.AppDialog.confirm === 'function')
+    ? await window.AppDialog.confirm('¿Deseas eliminar este registro de anulación?', 'Eliminar Anulación')
+    : confirm('¿Deseas eliminar este registro de anulación?');
+  if (!ok) return;
   const cancelled = JSON.parse(localStorage.getItem(userKey('recim_ncf_cancelled')) || '[]');
   cancelled.splice(index, 1);
   localStorage.setItem(userKey('recim_ncf_cancelled'), JSON.stringify(cancelled));
@@ -945,12 +948,7 @@ function exportDgii606Excel() {
     return;
   }
   const records = getDgii606Records();
-  const periodClean = currentDgiiPeriod.replace(/\D/g, '');
-
-  if (records.length === 0) {
-    showToast('⚠️ No hay registros de compras en el período seleccionado para exportar', 'warning');
-    return;
-  }
+  const periodClean = currentDgiiPeriod.replace(/\D/g, '') || new Date().toISOString().slice(0, 7).replace(/\D/g, '');
 
   // Encabezados oficiales aprendidos del modelo ejmplos dgi/606/DGII_F606_202610.xlsx
   const rows = records.map(r => ({
@@ -976,11 +974,34 @@ function exportDgii606Excel() {
     'origen': r.origen || 'EGRESO'
   }));
 
-  const ws = XLSX.utils.json_to_sheet(rows);
+  const emptyTemplate606 = [{
+    'rnc_cedula': '',
+    'nombre_suplidor': '',
+    'tipo_id': '',
+    'ncf': '',
+    'ncf_modificado': '',
+    'tipo_bienes_servicios': '',
+    'fecha_comprobante': '',
+    'fecha_pago': '',
+    'monto_servicios': '',
+    'monto_bienes': '',
+    'itbis_facturado': '',
+    'itbis_retenido': '',
+    'retencion_renta': '',
+    'propina_legal': '',
+    'monto_isc': '',
+    'monto_otros_imp': '',
+    'itbis_sujeto_prop': '',
+    'itbis_llevado_costo': '',
+    'tipo_gasto': '',
+    'origen': ''
+  }];
+
+  const ws = XLSX.utils.json_to_sheet(rows.length ? rows : emptyTemplate606);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, '606');
   XLSX.writeFile(wb, `DGII_F606_${periodClean}.xlsx`);
-  showToast('✅ Formato 606 exportado exitosamente', 'success');
+  showToast(records.length ? '✅ Formato 606 exportado exitosamente' : '✅ Formato 606 exportado (plantilla vacía)', 'success');
 }
 
 function exportDgii607Excel() {
@@ -989,12 +1010,7 @@ function exportDgii607Excel() {
     return;
   }
   const records = getDgii607Records();
-  const periodClean = currentDgiiPeriod.replace(/\D/g, '');
-
-  if (records.length === 0) {
-    showToast('⚠️ No hay facturas en el período seleccionado para exportar', 'warning');
-    return;
-  }
+  const periodClean = currentDgiiPeriod.replace(/\D/g, '') || new Date().toISOString().slice(0, 7).replace(/\D/g, '');
 
   // Encabezados oficiales aprendidos del modelo ejmplos dgi/607/DGII_F607_202610.xlsx
   const rows = records.map(r => ({
@@ -1018,11 +1034,32 @@ function exportDgii607Excel() {
     'forma_pago': r.forma_pago || 'Efectivo'
   }));
 
-  const ws = XLSX.utils.json_to_sheet(rows);
+  const emptyTemplate607 = [{
+    'rnc_cedula_cliente': '',
+    'nombre_cliente': '',
+    'tipo_identificacion': '',
+    'ncf': '',
+    'ncf_modificado': '',
+    'tipo_ingreso': '',
+    'fecha_comprobante': '',
+    'fecha_retencion': '',
+    'monto_facturado': '',
+    'itbis_facturado': '',
+    'itbis_retenido_terceros': '',
+    'itbis_percibido': '',
+    'retencion_renta': '',
+    'isr_percibido': '',
+    'monto_isc': '',
+    'monto_otros_imp': '',
+    'monto_propina_legal': '',
+    'forma_pago': ''
+  }];
+
+  const ws = XLSX.utils.json_to_sheet(rows.length ? rows : emptyTemplate607);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, '607');
   XLSX.writeFile(wb, `DGII_F607_${periodClean}.xlsx`);
-  showToast('✅ Formato 607 exportado exitosamente', 'success');
+  showToast(records.length ? '✅ Formato 607 exportado exitosamente' : '✅ Formato 607 exportado (plantilla vacía)', 'success');
 }
 
 function exportDgii608Excel() {
@@ -1031,7 +1068,7 @@ function exportDgii608Excel() {
     return;
   }
   const records = getDgii608Records();
-  const periodClean = currentDgiiPeriod.replace(/\D/g, '');
+  const periodClean = currentDgiiPeriod.replace(/\D/g, '') || new Date().toISOString().slice(0, 7).replace(/\D/g, '');
 
   // Encabezados oficiales de ejmplos dgi/608/DGII_F608_202610.xlsx
   const rows = records.map(r => ({
@@ -1054,7 +1091,7 @@ function exportDgii608Excel() {
 
 function exportDgiiTxt(tipo) {
   const companyRnc = getDgiiCompanyRnc() || '000000000';
-  const periodClean = currentDgiiPeriod.replace(/\D/g, '');
+  const periodClean = currentDgiiPeriod.replace(/\D/g, '') || new Date().toISOString().slice(0, 7).replace(/\D/g, '');
 
   let fileContent = '';
 
@@ -1118,8 +1155,10 @@ function exportDgiiTxt(tipo) {
   const a = document.createElement('a');
   a.href = url;
   a.download = `DGII_F${tipo}_${periodClean}.txt`;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
   showToast(`✅ Archivo TXT Formato ${tipo} descargado según modelo oficial`, 'success');
 }
 
