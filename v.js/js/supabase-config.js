@@ -98,7 +98,7 @@ function getOpsApiBaseUrl() {
         window.location.protocol === 'file:' ||
         window.location.protocol === 'capacitor:' ||
         window.location.hostname === '0.0.0.1';
-    return isNativeShell ? 'http://localhost:3040' : '';
+    return isNativeShell ? 'https://reciminsa-ops-api.onrender.com' : '';
 }
 
 function getOpsApiUrl(endpointPath) {

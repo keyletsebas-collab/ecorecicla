@@ -45,7 +45,7 @@ function resolveFieldApiBase(state) {
     }
     return saved;
   }
-  return (state && state.api_base ? String(state.api_base) : 'http://localhost:3040').trim().replace(/\/+$/, '');
+  return (state && state.api_base ? String(state.api_base) : 'https://reciminsa-ops-api.onrender.com').trim().replace(/\/+$/, '');
 }
 
 let _lastPosition = {
@@ -1099,7 +1099,7 @@ document.addEventListener('DOMContentLoaded', () => {
       window.location.hostname === '0.0.0.1' ||
       window.location.protocol === 'file:' ||
       window.location.protocol === 'capacitor:';
-    apiBaseInput.value = isNativeShell ? 'http://localhost:3040' : window.location.origin;
+    apiBaseInput.value = isNativeShell ? 'https://reciminsa-ops-api.onrender.com' : window.location.origin;
   }
 
   window.addEventListener('online', updateNetworkStatusBadge);
