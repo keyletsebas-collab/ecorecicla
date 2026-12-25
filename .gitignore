@@ -38,6 +38,9 @@ reciminsaapp windows port/
 *.keystore
 *.jks
 dist-android/
+dist-windows/
+dist-linux/
+*.AppImage
 test-automation/downloads/
 test-automation/screenshots/
 test-automation/e2e-summary.json

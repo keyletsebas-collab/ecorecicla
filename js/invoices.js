@@ -3989,14 +3989,17 @@ function showInvoicePostSaveModal(invoice) {
   }
 
   modal.style.display = 'flex';
-  const clientName = invoice.company || invoice.client || 'Consumidor Final';
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (v => String(v ?? ''));
+  const clientName = esc(invoice.company || invoice.client || 'Consumidor Final');
+  const safeInvId = esc(invoice.id || '');
+  const safeNcf = invoice.ncf ? esc(invoice.ncf) : '';
 
   modal.innerHTML = `
     <div class="card" style="width:90%; max-width:420px; padding:24px; border-radius:12px; background:var(--clr-surface); border:1px solid var(--clr-border); box-shadow:0 10px 25px rgba(0,0,0,0.3); text-align:center; display:flex; flex-direction:column; gap:16px;">
       <div style="font-size:3rem; margin-bottom:4px;">🎉</div>
       <h3 style="margin:0; font-size:1.25rem; font-weight:700; color:var(--clr-text);">¡Factura Creada con Éxito!</h3>
       <p style="margin:0; font-size:0.85rem; color:var(--clr-text-muted);">
-        Factura <b>${invoice.id}</b> para <b>${clientName}</b> ${invoice.ncf ? '<br><span class="badge" style="background:var(--clr-primary); color:white; margin-top:4px;">NCF: ' + invoice.ncf + '</span>' : ''}
+        Factura <b>${safeInvId}</b> para <b>${clientName}</b> ${safeNcf ? '<br><span class="badge" style="background:var(--clr-primary); color:white; margin-top:4px;">NCF: ' + safeNcf + '</span>' : ''}
       </p>
       
       <div style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">

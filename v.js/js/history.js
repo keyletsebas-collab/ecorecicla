@@ -456,7 +456,8 @@ function renderSingleInvoiceCard(inv) {
       'Crédito': '⏳ Crédito'
     };
     const paymentDisplay = payMap[inv.payMethod] || payMap[inv.paymentMethod] || (inv.payMethod || inv.paymentMethod || '💵 Efectivo');
-    const colabDisplay = inv.collaborator ? `👤 ${inv.collaborator}` : '— (No asignado)';
+    const cleanHistColab = inv.collaborator ? String(inv.collaborator).split(' | ')[0].trim() : '';
+    const colabDisplay = cleanHistColab ? `👤 ${typeof escapeHtml === 'function' ? escapeHtml(cleanHistColab) : cleanHistColab}` : '— (No asignado)';
 
     detailRows = `
       <div class="form-row" style="margin-bottom:12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; background: rgba(255,255,255,0.02); padding: 12px; border-radius: var(--r-sm); border: 1px solid var(--clr-border);">
@@ -504,7 +505,8 @@ function renderSingleInvoiceCard(inv) {
       'Crédito': '⏳ Crédito'
     };
     const paymentDisplay = payMap[inv.payMethod] || payMap[inv.paymentMethod] || (inv.payMethod || inv.paymentMethod || '💵 Efectivo');
-    const colabDisplay = inv.collaborator ? `👤 ${inv.collaborator}` : '— (No asignado)';
+    const cleanHistColab = inv.collaborator ? String(inv.collaborator).split(' | ')[0].trim() : '';
+    const colabDisplay = cleanHistColab ? `👤 ${typeof escapeHtml === 'function' ? escapeHtml(cleanHistColab) : cleanHistColab}` : '— (No asignado)';
 
     detailRows = `
       <div class="form-row" style="margin-bottom:12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; background: rgba(255,255,255,0.02); padding: 12px; border-radius: var(--r-sm); border: 1px solid var(--clr-border);">
@@ -816,39 +818,104 @@ async function handleHistoryImportExcel(input) {
   if (input) input.value = '';
 }
 
-function shareInvoiceViaWhatsApp(invoiceId) {
-  const allItems = getAllHistoryItems();
-  const inv = allItems.find(i => i.id === invoiceId);
-  if (!inv) return;
-
-  const clientName = inv.company || inv.client || 'Consumidor Final';
-  const totalVal = inv.total;
-  
-  // Format money safely
-  let totalFmt = '';
-  if (typeof formatMoney === 'function') {
-    totalFmt = formatMoney(totalVal);
-  } else {
-    totalFmt = 'RD$ ' + parseFloat(totalVal || 0).toFixed(2);
-  }
+function buildWhatsAppMessageForRecord(inv) {
+  const clientName = String(inv.company || inv.client || 'Consumidor Final').trim();
+  const isBitacora = inv.type === 'basica' || String(inv.id || '').toUpperCase().startsWith('BIT-');
+  const fmtAmt = (val) => (typeof formatMoney === 'function' ? formatMoney(val || 0) : ('RD$ ' + (parseFloat(val || 0) || 0).toFixed(2)));
 
   const comp = (typeof getActiveCompanyProfileForPdf === 'function')
     ? getActiveCompanyProfileForPdf()
     : (typeof getSettings === 'function' ? getSettings() : {});
   const compHeader = [
-    `*${comp.companyName || 'Reciminsa SRL'}*`,
+    `*${comp.companyName || 'RECIMINSA, SRL'}*`,
     comp.companyRNC ? `RNC: ${comp.companyRNC}` : '',
     (comp.companyTel || comp.companyPhone) ? `Tel: ${comp.companyTel || comp.companyPhone}` : '',
     comp.companyEmail ? `Email: ${comp.companyEmail}` : ''
   ].filter(Boolean).join(' | ');
-  const text = `Hola *${clientName}*,\n\n${compHeader}\n\nAquí tienes el detalle de tu factura *${inv.id}*${inv.ncf ? ` (NCF: ${inv.ncf})` : ''} por un monto de *${totalFmt}*.\n\n_${comp.companySlogan || 'Un respiro al planeta, un residuo a la vez.'}_`;
+
+  const dateLabel = inv.date
+    ? (typeof formatDate === 'function' ? formatDate(inv.date) : inv.date)
+    : new Date().toLocaleDateString('es-DO');
+  const payMethod = inv.payMethod || inv.paymentMethod || '';
+  const cleanColab = inv.collaborator ? String(inv.collaborator).split(' | ')[0].trim() : '';
+  const items = Array.isArray(inv.items) ? inv.items : [];
+
+  const lines = [
+    `Hola *${clientName}*,`,
+    '',
+    compHeader,
+    ''
+  ];
+
+  if (isBitacora) {
+    const totalPesoKg = items.reduce((s, it) => s + (Number(it.peso) || Number(it.qty) || 0), 0);
+    const totalCompra = Number(inv.totalCompra) || items.reduce((s, it) => s + (Number(it.totalCompra) || 0), 0);
+    const totalRef = totalCompra > 0 ? totalCompra : (Number(inv.total) || Number(inv.balance) || 0);
+    lines.push(`📦 *Bitácora de Recogida:* *${inv.id}*`);
+    lines.push(`📅 *Fecha:* ${dateLabel}`);
+    if (cleanColab) lines.push(`👤 *Operador:* ${cleanColab}`);
+    if (payMethod) lines.push(`💳 *Pago:* ${payMethod}`);
+    if (items.length > 0) {
+      lines.push('');
+      lines.push('*Detalle de materiales:*');
+      items.slice(0, 8).forEach((it) => {
+        const nm = it.name || it.desc || 'Material';
+        const q = Number(it.qty) || 0;
+        const u = it.unit || 'kg';
+        const sub = Number(it.totalCompra) || 0;
+        lines.push(`• ${nm}: ${q} ${u}${sub > 0 ? ` — ${fmtAmt(sub)}` : ''}`);
+      });
+      if (items.length > 8) lines.push(`• _...y ${items.length - 8} material(es) más_`);
+    }
+    lines.push('');
+    if (totalPesoKg > 0) lines.push(`⚖️ *Peso Total:* *${totalPesoKg.toFixed(2)} kg*`);
+    lines.push(`💰 *Total Compra:* *${fmtAmt(totalRef)}*`);
+  } else {
+    const docLabel = inv.typeName || (inv.ncf ? 'Factura Fiscal' : 'Factura');
+    lines.push(`🧾 *${docLabel}:* *${inv.id}*${inv.ncf ? ` (NCF: ${inv.ncf})` : ''}`);
+    lines.push(`📅 *Fecha:* ${dateLabel}`);
+    if (payMethod) lines.push(`💳 *Método de Pago:* ${payMethod}`);
+    if (cleanColab) lines.push(`👤 *Atendido por:* ${cleanColab}`);
+    if (items.length > 0) {
+      lines.push('');
+      lines.push('*Detalle:*');
+      items.slice(0, 8).forEach((it) => {
+        const nm = it.desc || it.name || 'Ítem';
+        const q = Number(it.qty) || 0;
+        const sub = Number(it.subtotal) || (q * (Number(it.uprice) || 0));
+        lines.push(`• ${nm} (x${q}) — ${fmtAmt(sub)}`);
+      });
+      if (items.length > 8) lines.push(`• _...y ${items.length - 8} ítem(s) más_`);
+    }
+    lines.push('');
+    if (Number(inv.taxAmount) > 0) {
+      lines.push(`Subtotal: ${fmtAmt(inv.subtotal)}`);
+      lines.push(`ITBIS (${inv.taxRate || 18}%): ${fmtAmt(inv.taxAmount)}`);
+    }
+    lines.push(`💰 *Total a Pagar:* *${fmtAmt(inv.total)}*`);
+  }
+
+  lines.push('');
+  lines.push(`_${comp.companySlogan || 'Un respiro al planeta, un residuo a la vez.'}_`);
+  return lines.join('\n');
+}
+window.buildWhatsAppMessageForRecord = buildWhatsAppMessageForRecord;
+
+function shareInvoiceViaWhatsApp(invoiceId) {
+  const allItems = getAllHistoryItems();
+  const inv = allItems.find(i => i.id === invoiceId);
+  if (!inv) return;
+
+  const isBitacora = inv.type === 'basica' || String(inv.id || '').toUpperCase().startsWith('BIT-');
+  const shareTitle = isBitacora ? 'Compartir Bitácora' : 'Compartir Factura';
+  const text = buildWhatsAppMessageForRecord(inv);
 
   if (window.AndroidNative && typeof window.AndroidNative.ShareText === 'function') {
-    window.AndroidNative.ShareText(text, "Enviar Recibo");
+    window.AndroidNative.ShareText(text, shareTitle);
   } else if (typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform() && Capacitor.Plugins && Capacitor.Plugins.Share) {
     Capacitor.Plugins.Share.share({
       text: text,
-      title: 'Compartir Recibo',
+      title: shareTitle,
       dialogTitle: 'Compartir por WhatsApp / App'
     }).catch(err => console.error(err));
   } else {

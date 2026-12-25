@@ -998,10 +998,16 @@ function exportDgii606Excel() {
   }];
 
   const ws = XLSX.utils.json_to_sheet(rows.length ? rows : emptyTemplate606);
+  if (typeof formatAndStyleWorksheet === 'function') formatAndStyleWorksheet(ws);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, '606');
-  XLSX.writeFile(wb, `DGII_F606_${periodClean}.xlsx`);
-  showToast(records.length ? '✅ Formato 606 exportado exitosamente' : '✅ Formato 606 exportado (plantilla vacía)', 'success');
+  const fname606 = `DGII_F606_${periodClean}.xlsx`;
+  if (typeof downloadExcel === 'function') {
+    downloadExcel(wb, fname606);
+  } else {
+    XLSX.writeFile(wb, fname606);
+    showToast(records.length ? '✅ Formato 606 exportado exitosamente' : '✅ Formato 606 exportado (plantilla vacía)', 'success');
+  }
 }
 
 function exportDgii607Excel() {
@@ -1056,10 +1062,16 @@ function exportDgii607Excel() {
   }];
 
   const ws = XLSX.utils.json_to_sheet(rows.length ? rows : emptyTemplate607);
+  if (typeof formatAndStyleWorksheet === 'function') formatAndStyleWorksheet(ws);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, '607');
-  XLSX.writeFile(wb, `DGII_F607_${periodClean}.xlsx`);
-  showToast(records.length ? '✅ Formato 607 exportado exitosamente' : '✅ Formato 607 exportado (plantilla vacía)', 'success');
+  const fname607 = `DGII_F607_${periodClean}.xlsx`;
+  if (typeof downloadExcel === 'function') {
+    downloadExcel(wb, fname607);
+  } else {
+    XLSX.writeFile(wb, fname607);
+    showToast(records.length ? '✅ Formato 607 exportado exitosamente' : '✅ Formato 607 exportado (plantilla vacía)', 'success');
+  }
 }
 
 function exportDgii608Excel() {
@@ -1079,10 +1091,16 @@ function exportDgii608Excel() {
   }));
 
   const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ 'ncf': '', 'fecha_anulacion': '', 'tipo_anulacion': '', 'comentario': '' }]);
+  if (typeof formatAndStyleWorksheet === 'function') formatAndStyleWorksheet(ws);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, '608');
-  XLSX.writeFile(wb, `DGII_F608_${periodClean}.xlsx`);
-  showToast('✅ Formato 608 exportado exitosamente', 'success');
+  const fname608 = `DGII_F608_${periodClean}.xlsx`;
+  if (typeof downloadExcel === 'function') {
+    downloadExcel(wb, fname608);
+  } else {
+    XLSX.writeFile(wb, fname608);
+    showToast('✅ Formato 608 exportado exitosamente', 'success');
+  }
 }
 
 // =============================================
@@ -1110,7 +1128,7 @@ function exportDgiiTxt(tipo) {
       const retRenta = (parseFloat(r.retencion_renta) || 0).toFixed(2);
       const fPagoCode = r.forma_pago || '01';
 
-      return `${rncClean}|${r.tipo_id}|${r.tipo_bienes_servicios || '02'}|${r.ncf}|${r.ncf_modificado || 'None'}|${fComp}|${fPago}|${mServ}|${mBienes}|${mTotal}|${itbFact}|${itbRet}|0.00|0.00|${itbFact}|0.00||${retRenta}|0.00|0.00|0.00|0.00|${fPagoCode}`;
+      return `${rncClean}|${r.tipo_id}|${r.tipo_bienes_servicios || '02'}|${r.ncf}|${r.ncf_modificado || ''}|${fComp}|${fPago}|${mServ}|${mBienes}|${mTotal}|${itbFact}|${itbRet}|0.00|0.00|${itbFact}|0.00||${retRenta}|0.00|0.00|0.00|0.00|${fPagoCode}`;
     }).join('\n');
     fileContent = header + body;
   } else if (tipo === '607') {
@@ -1125,9 +1143,11 @@ function exportDgiiTxt(tipo) {
       const retRenta = (parseFloat(r.retencion_renta) || 0).toFixed(2);
 
       let ef = '0', ch = '0', tar = '0', cred = '0';
-      if (r.forma_pago === 'Efectivo') ef = mFact;
-      else if (r.forma_pago === 'Tarjeta') tar = mFact;
-      else if (r.forma_pago === 'Credito') cred = mFact;
+      const fpNorm = String(r.forma_pago || 'Efectivo').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+      if (fpNorm.includes('transfer') || fpNorm.includes('cheque') || fpNorm.includes('deposito')) ch = mFact;
+      else if (fpNorm.includes('tarjet') || fpNorm.includes('card')) tar = mFact;
+      else if (fpNorm.includes('credit')) cred = mFact;
+      else ef = mFact;
 
       return `${rncClean}|${r.tipo_identificacion}|${r.ncf}|${r.ncf_modificado || ''}|${r.tipo_ingreso || '01'}|${fComp}||${mFact}|${itbFact}|${itbRet}||${retRenta}||0.00|0.00|0.00|${ef}|${ch}|${tar}|${cred}|0|0|0|${mFact}`;
     }).join('\n');
@@ -1135,18 +1155,29 @@ function exportDgiiTxt(tipo) {
   } else if (tipo === '608') {
     const records = getDgii608Records();
     let header = `608|${companyRnc}|${periodClean}|${records.length}\n`;
-    let body = records.map(r => `${r.ncf}|${r.fecha_anulacion}|${r.tipo_anulacion}`).join('\n');
+    let body = records.map(r => `${r.ncf}|${String(r.fecha_anulacion || '').replace(/\D/g, '')}|${r.tipo_anulacion}`).join('\n');
     fileContent = header + body;
   }
 
+  const txtFileName = `DGII_F${tipo}_${periodClean}.txt`;
   if (window.AndroidNative && typeof window.AndroidNative.DownloadFile === 'function') {
     try {
       const base64Data = btoa(unescape(encodeURIComponent(fileContent)));
-      window.AndroidNative.DownloadFile(`DGII_F${tipo}_${periodClean}.txt`, base64Data);
+      window.AndroidNative.DownloadFile(txtFileName, base64Data);
       showToast(`✅ Archivo TXT Formato ${tipo} guardado en Descargas`, 'success');
       return;
     } catch (e) {
       console.warn('Android native bridge error:', e);
+    }
+  }
+  if (window.chrome && window.chrome.webview && typeof NativeBridge !== 'undefined' && typeof NativeBridge.post === 'function') {
+    try {
+      const base64Data = btoa(unescape(encodeURIComponent(fileContent)));
+      NativeBridge.post({ action: 'download', filename: txtFileName, data: base64Data });
+      showToast(`✅ Archivo TXT Formato ${tipo} guardado en Descargas`, 'success');
+      return;
+    } catch (e) {
+      console.warn('Windows native bridge error:', e);
     }
   }
 

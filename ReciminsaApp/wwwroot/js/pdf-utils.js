@@ -1651,7 +1651,7 @@ function generateQuotePDF(quote) {
     doc.setFontSize(9.5);
     doc.setTextColor(0, 0, 0);
     doc.text('Total', (colSplit1 + colSplit2) / 2, tableY + 5.5, { align: 'center' });
-    doc.text(`RD$${formatNum(grandTotal)}`, (colSplit2 + tableRight) / 2, tableY + 5.5, { align: 'center' });
+    doc.text(`RD$ ${formatNum(grandTotal)}`, (colSplit2 + tableRight) / 2, tableY + 5.5, { align: 'center' });
 
     tableY += 8.5;
 
@@ -1675,9 +1675,9 @@ function generateQuotePDF(quote) {
         });
     }
 
-    const cond2 = 'La orden de servicio debe ser remitida via correo electronico con 48 horas de antelacion por temas de logistica de transportacion.';
-    const cond3 = 'Pagos deberan ser realizados via transferencia bancaria.';
-    const cond4 = `Esta cotizacion es valida ${quote.validityDays || 15} días a partir de la fecha de elaboración.`;
+    const cond2 = 'La orden de servicio debe ser remitida vía correo electrónico con 48 horas de antelación por temas de logística de transportación.';
+    const cond3 = 'Los pagos deberán ser realizados vía transferencia bancaria.';
+    const cond4 = `Esta cotización es válida ${quote.validityDays || 15} días a partir de la fecha de elaboración.`;
 
     if (!bulletList.some(b => b.toLowerCase().includes('48 horas'))) bulletList.push(cond2);
     if (!bulletList.some(b => b.toLowerCase().includes('transferencia'))) bulletList.push(cond3);
@@ -1812,22 +1812,33 @@ function generateDispatchPDF(dispatch) {
 
     y += 32;
 
-    // Destinatario y Transporte
+    // Destinatario y Transporte (altura dinámica sin recorte de Chofer/Cédula)
+    doc.setFont('Helvetica', 'normal');
+    doc.setFontSize(8.5);
+    const dispDestLines = doc.splitTextToSize(`Destinatario: ${dispatch.destination || '—'}`, 178).slice(0, 2);
+    const dispAddrLines = doc.splitTextToSize(`Dirección Entrega: ${dispatch.address || '—'}`, 178).slice(0, 2);
+    const dispDriverLines = doc.splitTextToSize(`Chofer / Conductor: ${dispatch.driver || '—'} (Cédula: ${dispatch.driverId || '—'})`, 112).slice(0, 2);
+    const dispPlateLines = doc.splitTextToSize(`Vehículo / Placa: ${dispatch.plate || '—'}`, 60).slice(0, 2);
+    const destH = dispDestLines.length * 4.2;
+    const addrH = dispAddrLines.length * 4.2;
+    const bottomRowH = Math.max(dispDriverLines.length, dispPlateLines.length) * 4.2;
+    const cardH = 8 + destH + addrH + bottomRowH + 3.5;
+
     doc.setFillColor(241, 245, 249);
-    doc.roundedRect(15, y, 186, 24, 1.5, 1.5, 'F');
+    doc.roundedRect(15, y, 186, cardH, 1.5, 1.5, 'F');
     doc.setFont('Helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.text("DESTINATARIO Y TRANSPORTE", 19, y + 5);
     doc.setFont('Helvetica', 'normal');
-    const dispDestLines = doc.splitTextToSize(`Destinatario: ${dispatch.destination || '—'}`, 178);
-    doc.text(dispDestLines[0] || '', 19, y + 10);
-    const dispAddrLines = doc.splitTextToSize(`Dirección Entrega: ${dispatch.address || '—'}`, 178);
-    doc.text(dispAddrLines[0] || '', 19, y + 14.5);
-    const dispDriverLines = doc.splitTextToSize(`Chofer / Conductor: ${dispatch.driver || '—'} (Cédula: ${dispatch.driverId || '—'})`, 96);
-    doc.text(dispDriverLines[0] || '', 19, y + 19);
-    doc.text(`Vehículo / Placa: ${dispatch.plate || '—'}`, 120, y + 19);
+    let curCardY = y + 9.8;
+    doc.text(dispDestLines, 19, curCardY);
+    curCardY += destH + 0.8;
+    doc.text(dispAddrLines, 19, curCardY);
+    curCardY += addrH + 0.8;
+    doc.text(dispDriverLines, 19, curCardY);
+    doc.text(dispPlateLines, 136, curCardY);
 
-    y += 30;
+    y += cardH + 6;
 
     // Tabla de Carga
     const drawDispatchTableHeader = () => {
@@ -2382,8 +2393,8 @@ function _renderAdjustmentNotePDF(note, kind, appBrandLabel) {
         y += rowH;
     });
 
-    // --- 5. BLOQUE RESUMEN DE TOTALES AL PIE DE LA ÚLTIMA PÁGINA ---
-    if (y + 58 > 256) {
+    // --- 5. BLOQUE RESUMEN DE TOTALES + FIRMAS JUNTOS (evita página huérfana de solo firmas) ---
+    if (y + 68 > 258) {
         doc.addPage();
         y = 20;
     } else {

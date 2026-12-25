@@ -1302,29 +1302,36 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
     const serverNowIso = new Date(serverNowMs).toISOString();
     const timestampGps = body.timestamp_gps || serverNowIso;
 
+    // Sección 3.1 y 3.2: Filtro de imprecisión (> 150m): mantiene heartbeat activo sin contaminar polilínea de ruta
+    const lowAccuracyFiltered = accuracy > 150;
+
     // 3.3.1 UPDATE constante de estado actual en dispositivos_campo
     device.en_turno = true;
-    device.last_latitude = lat;
-    device.last_longitude = lng;
-    device.last_accuracy = accuracy;
-    device.last_speed = speed;
+    if (!lowAccuracyFiltered || device.last_latitude === null || device.last_latitude === undefined) {
+      device.last_latitude = lat;
+      device.last_longitude = lng;
+      device.last_accuracy = accuracy;
+      device.last_speed = speed;
+    }
     device.gps_enabled = gpsEnabled;
     device.is_mock_location = isMock;
     device.battery_level = batteryLevel;
     device.last_seen_at = serverNowIso;
 
-    // 3.3.2 INSERT condicional en tracking_ubicaciones SOLO si desplazamiento >= 15m o >= 5 minutos
+    // 3.3.2 INSERT condicional en tracking_ubicaciones SOLO si precisión <= 150m y (desplazamiento >= 15m o >= 5 minutos)
     const devTracks = store.tracking_ubicaciones.filter((t) => t.dispositivo_id === device.id);
     const lastTrack = devTracks.length > 0 ? devTracks[devTracks.length - 1] : null;
 
     let shouldInsertHistory = false;
-    if (!lastTrack) {
-      shouldInsertHistory = true;
-    } else {
-      const distMeters = haversineMeters(lastTrack.latitud, lastTrack.longitud, lat, lng);
-      const elapsedMs = serverNowMs - new Date(lastTrack.received_at).getTime();
-      if (distMeters >= 15 || elapsedMs >= 5 * 60 * 1000) {
+    if (!lowAccuracyFiltered) {
+      if (!lastTrack) {
         shouldInsertHistory = true;
+      } else {
+        const distMeters = haversineMeters(lastTrack.latitud, lastTrack.longitud, lat, lng);
+        const elapsedMs = serverNowMs - new Date(lastTrack.received_at).getTime();
+        if (distMeters >= 15 || elapsedMs >= 5 * 60 * 1000) {
+          shouldInsertHistory = true;
+        }
       }
     }
 
@@ -1360,7 +1367,8 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
       nombre_empleado: colaborador.nombre,
       en_turno: true,
       server_time: serverNowIso,
-      history_recorded: shouldInsertHistory
+      history_recorded: shouldInsertHistory,
+      low_accuracy_filtered: lowAccuracyFiltered
     });
   }
 

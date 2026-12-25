@@ -51,9 +51,15 @@ function formatAndStyleWorksheet(ws) {
                 continue;
             }
 
-            if (cell.t === 's' && cell.v !== '' && !isNaN(cell.v) && isFinite(cell.v)) {
-                cell.t = 'n';
-                cell.v = Number(cell.v);
+            const headerTextForType = headers[C] || '';
+            const isTextIdentifierCol = ['id', 'rnc', 'cédula', 'cedula', 'ncf', 'código', 'codigo', 'fecha', 'hora', 'teléfono', 'telefono', 'referencia', 'cliente', 'concepto', 'notas', 'observacion', 'usuario', 'tipo_id', 'tipo_bienes', 'tipo_ingreso', 'tipo_anulacion', 'tipo_gasto', 'forma_pago', 'origen', 'comentario', 'nombre', 'colaborador', 'proveedor'].some(w => headerTextForType.includes(w));
+            if (!isHeader && !isTextIdentifierCol && cell.t === 's') {
+                const trimmedVal = String(cell.v).trim();
+                const hasLeadingZero = /^0\d+/.test(trimmedVal);
+                if (trimmedVal !== '' && !hasLeadingZero && !isNaN(trimmedVal) && isFinite(trimmedVal)) {
+                    cell.t = 'n';
+                    cell.v = Number(trimmedVal);
+                }
             }
 
             if (isHeader) {
@@ -136,6 +142,12 @@ function formatAndStyleWorksheet(ws) {
 // ---------------------------------------------------------
 
 function getUsuarioNombre() {
+    try {
+        const s = JSON.parse(localStorage.getItem('recim_session') || '{}');
+        const rawName = (s && (s.name || s.fullName || s.email)) ? String(s.name || s.fullName || s.email) : '';
+        const cleanName = rawName.split(' | ')[0].trim();
+        if (cleanName) return cleanName;
+    } catch (_) {}
     const currentUser = typeof firebase !== 'undefined' && firebase.auth && firebase.auth().currentUser;
     return currentUser ? (currentUser.displayName || currentUser.email || 'Usuario') : 'Usuario';
 }
@@ -182,10 +194,11 @@ function buildInvoiceSheet(invoices, isBitacoraList = false) {
     invoices.forEach(inv => {
         if (!inv) return;
         const invDate = _extractValidDate(inv);
+        const isSaleInvoice = !isBitacoraList && (inv.type === 'empresa' || inv.type === 'local');
         (inv.items || []).forEach(item => {
             if (!item) return;
-            const pBuy = Number(item.priceBuy ?? item.uprice) || 0;
-            const pSell = Number(item.priceSell) || 0;
+            const pBuy = isSaleInvoice ? (Number(item.priceBuy) || 0) : (Number(item.priceBuy ?? item.uprice) || 0);
+            const pSell = isSaleInvoice ? (Number(item.priceSell ?? item.uprice) || 0) : (Number(item.priceSell) || 0);
             const qty = Number(item.qty) || 0;
             const peso = Number(item.peso) || 0;
             const matName = item.name || item.desc || 'Material';
@@ -275,8 +288,8 @@ function buildCombinedFinanceSheet(incomes, expenses, invoices = []) {
         }
     });
     
-    // Ordenar cronológicamente por fecha
-    combined.sort((a, b) => new Date(a.date) - new Date(b.date));
+    // Ordenar cronológicamente por fecha normalizada YYYY-MM-DD
+    combined.sort((a, b) => _extractValidDate(a).localeCompare(_extractValidDate(b)));
     
     const rows = [];
     let r = 2; // La fila de datos empieza en la 2 (cabecera en la 1)
@@ -371,9 +384,12 @@ function exportarExcelResiduos(invoice) {
             return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
         })();
         const items = invoice.items || [];
+        const isSaleDoc = (invoice.type === 'empresa' || invoice.type === 'local');
         const dataRows = items.map((item, idx) => {
             const rN = idx + 2;
-            return [fmtFecha(invoice.date), horaActual, item.matId || item.code || '', item.name || item.desc || '', invoice.client || invoice.company || '—', item.qty || 0, item.unit || 'kg', item.priceBuy || item.uprice || 0, item.priceSell || 0, {f:`F${rN}*H${rN}`}, {f:`F${rN}*I${rN}`}, {f:`K${rN}-J${rN}`}, getUsuarioNombre(), invoice.notes || ''];
+            const pBuy = isSaleDoc ? (Number(item.priceBuy) || 0) : (Number(item.priceBuy ?? item.uprice) || 0);
+            const pSell = isSaleDoc ? (Number(item.priceSell ?? item.uprice) || 0) : (Number(item.priceSell) || 0);
+            return [fmtFecha(invoice.date), horaActual, item.matId || item.code || '', item.name || item.desc || '', invoice.client || invoice.company || '—', item.qty || 0, item.unit || 'kg', pBuy, pSell, {f:`F${rN}*H${rN}`}, {f:`F${rN}*I${rN}`}, {f:`K${rN}-J${rN}`}, getUsuarioNombre(), invoice.notes || ''];
         });
         const headers1 = ['Fecha', 'Hora', 'Código', 'Nombre del residuo', 'Proveedor / Procedencia', 'Cantidad', 'Unidad de medida', 'Precio de compra', 'Precio de venta', 'Total compra', 'Total venta', 'Ganancia', 'Usuario', 'Observaciones'];
         const ws1 = formatAndStyleWorksheet(XLSX.utils.aoa_to_sheet([headers1, ...dataRows]));
@@ -381,19 +397,20 @@ function exportarExcelResiduos(invoice) {
 
         // Hoja 2: Resumen
         const totalKg = items.reduce((s, i) => s + (parseFloat(i.qty) || 0), 0);
-        const totalCompra = items.reduce((s, i) => s + ((i.qty || 0) * (i.priceBuy || i.uprice || 0)), 0);
-        const totalVenta = items.reduce((s, i) => s + ((i.qty || 0) * (i.priceSell || 0)), 0);
+        const totalCompra = items.reduce((s, i) => s + ((Number(i.qty) || 0) * (isSaleDoc ? (Number(i.priceBuy) || 0) : (Number(i.priceBuy ?? i.uprice) || 0))), 0);
+        const totalVenta = items.reduce((s, i) => s + ((Number(i.qty) || 0) * (isSaleDoc ? (Number(i.priceSell ?? i.uprice) || 0) : (Number(i.priceSell) || 0))), 0);
         const cur = (typeof getCurrency === 'function') ? getCurrency() : { symbol: 'RD$', code: 'DOP' };
         const principal = items.reduce((max, i) => (parseFloat(i.qty) || 0) > (parseFloat(max.qty) || 0) ? i : max, items[0] || {});
+        const cleanColab = invoice.collaborator ? String(invoice.collaborator).split(' | ')[0].trim() : '—';
         
         const ws2Data = [
             ['Campo', 'Valor'], 
             ['Fecha', fmtFecha(invoice.date)], 
-            ['ID Factura', invoice.id || '—'], 
-            ['Tipo de Comprobante', invoice.ncfType ? `${invoice.ncfType} - ${invoice.typeName || 'Comprobante Fiscal'}` : (invoice.typeName || 'Factura Estándar')],
+            ['ID Documento', invoice.id || '—'], 
+            ['Tipo de Comprobante', invoice.ncfType ? `${invoice.ncfType} - ${invoice.typeName || 'Comprobante Fiscal'}` : (invoice.typeName || (isSaleDoc ? 'Factura Estándar' : 'Bitácora de Recogida'))],
             ['NCF', invoice.ncf || 'Interna'],
             ['Método de Pago', invoice.payMethod || invoice.paymentMethod || 'Efectivo'],
-            ['Colaborador / Vendedor', invoice.collaborator || '—'],
+            ['Colaborador / Vendedor', cleanColab || '—'],
             ['Proveedor / Cliente', invoice.client || invoice.company || '—'],
             ['Total cantidad recibida', totalKg], 
             [`Total comprado ${cur.code}`, totalCompra], 
@@ -987,22 +1004,10 @@ function _importExcelManual(workbook) {
 async function _mergeAndSaveData(parsedData, rawWorkbookData) {
     let importedCounts = { invoices: 0, ingresos: 0, egresos: 0, material_codes: 0, clients: 0 };
 
-    const allImportedItems = [
-        ...(parsedData.invoices || []),
-        ...(parsedData.ingresos || []),
-        ...(parsedData.egresos || [])
-    ];
-    const hasMayInImport = allImportedItems.some(i => i && i.date && i.date.startsWith('2026-05'));
-
     ['invoices', 'ingresos', 'egresos', 'material_codes', 'clients'].forEach(type => {
         if (parsedData[type] && Array.isArray(parsedData[type]) && parsedData[type].length > 0) {
             const localKey = userKey(`recim_${type}`);
             let localList = JSON.parse(localStorage.getItem(localKey) || '[]');
-            
-            // Si el archivo Excel no trae registros de Mayo, purgar registros antiguos de Mayo en localStorage
-            if (!hasMayInImport && (type === 'invoices' || type === 'ingresos' || type === 'egresos')) {
-                localList = localList.filter(i => !i.date || !i.date.startsWith('2026-05'));
-            }
 
             parsedData[type].forEach(item => {
                 const prefixMap = { invoices: 'INV', ingresos: 'ING', egresos: 'EGR', material_codes: 'MAT', clients: 'CLI' };

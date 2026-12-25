@@ -8,15 +8,26 @@
         "**/bin/**",
         "**/obj/**",
         "**/www/**",
-        "**/out/**"
+        "**/out/**",
+        "**/v.js/**"
     ],
     "gradle.autoDetect": "off",
     "gradle.nestedProjects": false,
-    "dotnet.sdk.dotnetPath": "/usr/bin/dotnet",
-    "omnisharp.dotnetPath": "/usr/bin/dotnet",
-    "omnisharp.enableMsBuildLoadProjectsOnDemand": false,
-    "dotnet.defaultTargetFramework": "net10.0-android36.0",
+    "omnisharp.enableMsBuildLoadProjectsOnDemand": true,
+    "dotnet.defaultTargetFramework": "net10.0-windows10.0.19041.0",
     "csharp-dev-tools.solutionViewer.selectedWorkspaceSolutions": [
         "ecorecicla.sln"
-    ]
+    ],
+    "files.watcherExclude": {
+        "**/.git/objects/**": true,
+        "**/.git/subtree-cache/**": true,
+        "**/node_modules/**": true,
+        "**/bin/**": true,
+        "**/obj/**": true,
+        "**/www/**": true,
+        "**/out/**": true,
+        "**/v.js/data/**": true,
+        "**/v.js/apps/**": true
+    },
+    "dotrush.roslyn.projectOrSolutionFiles": []
 }

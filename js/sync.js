@@ -203,7 +203,57 @@
     }
 
     let lastPushTime = 0;
+    let lastLocalMutationTime = 0;
+    let _activePushCount = 0;
+    let _pushQueue = Promise.resolve();
     const initialPulledDbs = new Set();
+
+    function enqueueCloudWrite(taskFn) {
+        _activePushCount++;
+        lastPushTime = Date.now();
+        const next = _pushQueue.then(taskFn, taskFn);
+        _pushQueue = next.then(() => {}, () => {});
+        return next.finally(() => {
+            _activePushCount = Math.max(0, _activePushCount - 1);
+            lastPushTime = Date.now();
+        });
+    }
+
+    function shouldSkipRealtimePull() {
+        return Boolean(
+            syncPushTimeout ||
+            _activePushCount > 0 ||
+            (Date.now() - lastPushTime < 6000) ||
+            (Date.now() - lastLocalMutationTime < 6000)
+        );
+    }
+
+    function isUserActivelyEditingForm() {
+        try {
+            const activeEl = document.activeElement;
+            if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT' || activeEl.isContentEditable)) {
+                return true;
+            }
+            if (document.querySelector('#family-assign-modal, .modal-overlay:not(.hidden), #app-dialog-overlay:not(.hidden), [role="dialog"]:not(.hidden)')) {
+                return true;
+            }
+            const page = activePage();
+            const pageEl = page ? document.getElementById(`page-${page}`) : null;
+            if (pageEl && !pageEl.classList.contains('hidden')) {
+                const fields = pageEl.querySelectorAll('input[type="text"], input[type="number"], input[type="email"], input[type="tel"], textarea');
+                for (const inp of fields) {
+                    if (inp.disabled || inp.readOnly) continue;
+                    const id = (inp.id || '').toLowerCase();
+                    const cls = (inp.className || '').toLowerCase();
+                    if (id.includes('search') || id.includes('filter') || cls.includes('search')) continue;
+                    if (inp.value && inp.value.trim() !== '' && inp.value !== inp.defaultValue) {
+                        return true;
+                    }
+                }
+            }
+        } catch (_) {}
+        return false;
+    }
 
     const COMPANY_BRAND_FIELDS = [
         'companyName', 'companyRNC', 'companyPhone', 'companyEmail',
@@ -331,8 +381,7 @@
         const dbId = getSyncDbId();
         if (!dbId) return;
 
-        lastPushTime = Date.now();
-
+        return enqueueCloudWrite(async () => {
         const dataToSync = {};
         let hasData = false;
         WATCHED_KEYS.forEach(k => {
@@ -456,6 +505,7 @@
             console.error('Supabase Sync Push Error:', formatSyncError(err));
             return false;
         }
+        });
     }
 
     /**
@@ -835,12 +885,15 @@ async function sendGDriveWelcomeDoc() {
     /**
      * Pull data from Supabase (Relational Tables + user_data fallback) and update localStorage.
      */
-    async function syncPullData(dbId) {
+    async function syncPullData(dbId, opts) {
         if (!isSupabaseActive || !supabaseClient) return;
         if (!dbId) {
             dbId = getSyncDbId();
         }
         if (!dbId) return;
+        const fromRealtime = Boolean(opts && opts.fromRealtime);
+        if (fromRealtime && shouldSkipRealtimePull()) return;
+        try { ensureRealtimeChannels(dbId); } catch (_) {}
 
         if (_activePullPromise && _activePullDbId === dbId) {
             return _activePullPromise;
@@ -947,6 +1000,11 @@ async function sendGDriveWelcomeDoc() {
                     : Promise.resolve({ data: null, error: null })
             ]);
             const { data, error } = workspaceRes;
+
+            if (fromRealtime && shouldSkipRealtimePull()) {
+                console.log('⏭️ Descartando snapshot realtime por mutación/push local concurrente.');
+                return;
+            }
 
             let settingsOrBrandChanged = false;
             let remoteWorkspaceData = (!error && data && data.data && typeof data.data === 'object') ? data.data : null;
@@ -1086,10 +1144,8 @@ async function sendGDriveWelcomeDoc() {
 
             if (changed) {
                 console.log('☁️ Cloud Sync Pull: Cambios relacionales aplicados, renderizando...');
-                // Evitar destruir el foco si el usuario está escribiendo activamente dentro de un input en Ajustes
-                const activeEl = document.activeElement;
-                const isTypingInSettings = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && activeEl.closest && activeEl.closest('#page-ajustes');
-                if (!isTypingInSettings) {
+                // Evitar destruir el foco, formularios con datos sin guardar o modales activos
+                if (!isUserActivelyEditingForm()) {
                     try { rerenderCurrentPage(); } catch (_) { }
                 }
             } else {
@@ -1115,8 +1171,10 @@ async function sendGDriveWelcomeDoc() {
      * when multiple changes happen rapidly (like clearing all data).
      */
     function debouncedSyncPush() {
+        lastLocalMutationTime = Date.now();
         if (syncPushTimeout) clearTimeout(syncPushTimeout);
         syncPushTimeout = setTimeout(() => {
+            syncPushTimeout = null;
             syncPushData();
         }, 800);
     }
@@ -1125,7 +1183,10 @@ async function sendGDriveWelcomeDoc() {
      * Force an immediate sync and return a promise.
      */
     async function forceSync() {
-        if (syncPushTimeout) clearTimeout(syncPushTimeout);
+        if (syncPushTimeout) {
+            clearTimeout(syncPushTimeout);
+            syncPushTimeout = null;
+        }
         return await syncPushData(true);
     }
 
@@ -1144,7 +1205,7 @@ async function sendGDriveWelcomeDoc() {
             return { ok: false, error: 'Sesión no activa' };
         }
 
-        lastPushTime = Date.now();
+        return enqueueCloudWrite(async () => {
         const nowIso = new Date().toISOString();
 
         let localSettings = {};
@@ -1245,6 +1306,7 @@ async function sendGDriveWelcomeDoc() {
             console.error('❌ Error guardando Registro de Empresa en Supabase:', msg);
             return { ok: false, error: msg };
         }
+        });
     }
 
     /**
@@ -1581,6 +1643,85 @@ async function sendGDriveWelcomeDoc() {
         }
     };
 
+    let _realtimeBoundDbId = null;
+    let _realtimeDataChannels = [];
+    let _supportChannelBound = false;
+
+    function ensureRealtimeChannels(dbId) {
+        if (!isSupabaseActive || !supabaseClient || !dbId) return;
+
+        if (_realtimeBoundDbId !== dbId) {
+            _realtimeDataChannels.forEach(ch => {
+                try { supabaseClient.removeChannel(ch); } catch (_) {}
+            });
+            _realtimeDataChannels = [];
+            _realtimeBoundDbId = dbId;
+
+            const tablesToListen = relationalSyncAvailable
+                ? ['invoices', 'finances', 'clients', 'materials', 'collaborators', 'user_data']
+                : ['user_data'];
+            tablesToListen.forEach(tableName => {
+                const filterCol = tableName === 'user_data' ? 'id' : 'db_id';
+                const ch = supabaseClient.channel(`realtime:${tableName}:${dbId}`)
+                    .on('postgres_changes', { event: '*', schema: 'public', table: tableName, filter: `${filterCol}=eq.${dbId}` }, payload => {
+                        console.log(`🔄 Cambio detectado en ${tableName}:`, payload);
+                        if (shouldSkipRealtimePull()) {
+                            console.log('⏭️ Ignorando cambio realtime porque hay una escritura/push local reciente.');
+                            return;
+                        }
+                        syncPullData(dbId, { fromRealtime: true });
+                    })
+                    .subscribe();
+                _realtimeDataChannels.push(ch);
+            });
+        }
+
+        if (!_supportChannelBound) {
+            _supportChannelBound = true;
+            supabaseClient.channel('global:support_notifications')
+                .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'support_chats' }, payload => {
+                    try {
+                        const sessionStr = localStorage.getItem('recim_session');
+                        if (!sessionStr) return;
+                        const sessionObj = JSON.parse(sessionStr);
+                        if (payload.new.sender_email === sessionObj.email) return;
+
+                        const cleanSender = String(payload.new.sender_name || 'Soporte').split(' | ')[0].trim();
+                        const title = 'Soporte IT: Nuevo Mensaje';
+                        const body = `${cleanSender}: ${payload.new.message}`;
+
+                        if (typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform() && Capacitor.Plugins.LocalNotifications) {
+                            Capacitor.Plugins.LocalNotifications.requestPermissions().then((result) => {
+                                if (result.display === 'granted') {
+                                    Capacitor.Plugins.LocalNotifications.schedule({
+                                        notifications: [{
+                                            title: title,
+                                            body: body,
+                                            id: new Date().getTime(),
+                                            schedule: { at: new Date(Date.now() + 500) }
+                                        }]
+                                    });
+                                }
+                            });
+                        } else {
+                            if ('Notification' in window && document.visibilityState !== 'visible') {
+                                if (Notification.permission === 'granted') {
+                                    new Notification(title, { body: body });
+                                } else if (Notification.permission !== 'denied') {
+                                    Notification.requestPermission().then(p => {
+                                        if (p === 'granted') new Notification(title, { body: body });
+                                    });
+                                }
+                            } else if (document.visibilityState === 'visible' && typeof showToast === 'function') {
+                                showToast(`💬 Soporte IT: ${cleanSender} ha respondido.`, 'info');
+                            }
+                        }
+                    } catch (e) { console.error('Push error:', e); }
+                }).subscribe();
+        }
+    }
+    window.ensureRealtimeChannels = ensureRealtimeChannels;
+
     // ---- Initial Load: Pull data from cloud ----
     window.addEventListener('load', () => {
         const dbId = getSyncDbId();
@@ -1597,70 +1738,7 @@ async function sendGDriveWelcomeDoc() {
                         try { checkAndRunScheduledGDriveBackup(); } catch (_) {}
                     }, 3000);
                     
-                    // Activar escuchadores de Supabase Realtime para user_data (y tablas relacionales solo si están habilitadas)
-                    const tablesToListen = relationalSyncAvailable
-                        ? ['invoices', 'finances', 'clients', 'materials', 'collaborators', 'user_data']
-                        : ['user_data'];
-                    tablesToListen.forEach(tableName => {
-                        const filterCol = tableName === 'user_data' ? 'id' : 'db_id';
-                        supabaseClient.channel(`realtime:${tableName}:${dbId}`)
-                            .on('postgres_changes', { event: '*', schema: 'public', table: tableName, filter: `${filterCol}=eq.${dbId}` }, payload => {
-                                console.log(`🔄 Cambio detectado en ${tableName}:`, payload);
-                                if (Date.now() - lastPushTime < 3500) {
-                                    console.log('⏭️ Ignorando cambio realtime porque fue originado por nosotros hace poco.');
-                                    return;
-                                }
-                                syncPullData(dbId);
-                            })
-                            .subscribe();
-                    });
-                        
-                    // Activar notificaciones Push para Soporte IT
-                    supabaseClient.channel('global:support_notifications')
-                        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'support_chats' }, payload => {
-                            try {
-                                const sessionStr = localStorage.getItem('recim_session');
-                                if (!sessionStr) return;
-                                const sessionObj = JSON.parse(sessionStr);
-                                
-                                // Solo notificar si el mensaje es de la otra persona y es para el ticket o admin
-                                // Para simplificar: notificar si NO somos el emisor
-                                if (payload.new.sender_email === sessionObj.email) return;
-
-                                const title = 'Soporte IT: Nuevo Mensaje';
-                                const body = `${payload.new.sender_name}: ${payload.new.message}`;
-
-                                // Mostrar notificación push nativa si estamos en móvil
-                                if (typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform() && Capacitor.Plugins.LocalNotifications) {
-                                    Capacitor.Plugins.LocalNotifications.requestPermissions().then((result) => {
-                                        if (result.display === 'granted') {
-                                            Capacitor.Plugins.LocalNotifications.schedule({
-                                                notifications: [{
-                                                    title: title,
-                                                    body: body,
-                                                    id: new Date().getTime(),
-                                                    schedule: { at: new Date(Date.now() + 500) }
-                                                }]
-                                            });
-                                        }
-                                    });
-                                } else {
-                                    // Web Notification (PWA / Desktop)
-                                    if ('Notification' in window && document.visibilityState !== 'visible') {
-                                        if (Notification.permission === 'granted') {
-                                            new Notification(title, { body: body });
-                                        } else if (Notification.permission !== 'denied') {
-                                            Notification.requestPermission().then(p => {
-                                                if (p === 'granted') new Notification(title, { body: body });
-                                            });
-                                        }
-                                    } else if (document.visibilityState === 'visible' && typeof showToast === 'function') {
-                                        // Si estamos en la app y no estamos en la página de soporte (donde no hay sync.js), mostramos toast
-                                        showToast(`💬 Soporte IT: ${payload.new.sender_name} ha respondido.`, 'info', 5000);
-                                    }
-                                }
-                            } catch (e) { console.error('Push error:', e); }
-                        }).subscribe();
+                    ensureRealtimeChannels(dbId);
                 }
             }, 1000);
         }
