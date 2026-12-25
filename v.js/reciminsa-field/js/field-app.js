@@ -362,7 +362,8 @@ async function handleDevicePairing(e) {
   const submitBtn = document.getElementById('btn-pair-submit');
 
   const pairingCode = (codeInput.value || '').trim().toUpperCase();
-  const apiBase = (apiBaseInput.value || window.location.origin).trim().replace(/\/+$/, '');
+  const rawApiBase = apiBaseInput ? String(apiBaseInput.value || '').trim() : '';
+  const apiBase = resolveFieldApiBase(rawApiBase ? { api_base: rawApiBase } : null);
   const { androidId, deviceModel } = getHardwareTelemetry();
 
   if (!pairingCode) {
@@ -1097,9 +1098,29 @@ document.addEventListener('DOMContentLoaded', () => {
   if (apiBaseInput) {
     const isNativeShell =
       window.location.hostname === '0.0.0.1' ||
+      window.location.hostname === '0.0.0.0' ||
       window.location.protocol === 'file:' ||
       window.location.protocol === 'capacitor:';
     apiBaseInput.value = isNativeShell ? 'https://reciminsa-ops-api.onrender.com' : window.location.origin;
+  }
+
+  // Atajo oculto solo para soporte TI: 5 toques rápidos al ícono superior muestra/oculta la URL de API
+  const brandBadge = document.querySelector('.field-brand-badge');
+  const apiUrlGroup = document.getElementById('field-api-url-group');
+  if (brandBadge && apiUrlGroup) {
+    let tapCount = 0;
+    let tapTimer = null;
+    brandBadge.addEventListener('click', () => {
+      tapCount++;
+      clearTimeout(tapTimer);
+      if (tapCount >= 5) {
+        tapCount = 0;
+        apiUrlGroup.classList.toggle('hidden');
+        showFieldToast(apiUrlGroup.classList.contains('hidden') ? '🔒 Modo usuario restaurado' : '🛠️ Modo soporte TI: URL API visible');
+      } else {
+        tapTimer = setTimeout(() => { tapCount = 0; }, 1500);
+      }
+    });
   }
 
   window.addEventListener('online', updateNetworkStatusBadge);

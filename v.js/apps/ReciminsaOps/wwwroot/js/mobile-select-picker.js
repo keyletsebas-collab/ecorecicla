@@ -11,23 +11,19 @@
             /android|iphone|ipad|ipod/i.test(navigator.userAgent || '');
     }
 
-    // Handle delegated pointerdown on <select> to prevent native dialog and show sheet
-    document.addEventListener('pointerdown', (e) => {
+    // Prevent native Android/iOS dropdown on mousedown (does NOT fire during touch scrolling)
+    document.addEventListener('mousedown', (e) => {
         const select = e.target.closest('select');
         if (!select) return;
         if (!isMobileDevice()) return;
         if (select.dataset.native === 'true') return;
         if (select.disabled) return;
 
-        // Prevent Android WebView single-choice dialog
         e.preventDefault();
-        e.stopPropagation();
         select.blur();
-
-        openMobileSelectSheet(select);
     }, true);
 
-    // Also guard on click for browsers that trigger on click
+    // Open custom bottom sheet strictly on a real tap/click (never during vertical scroll gestures)
     document.addEventListener('click', (e) => {
         const select = e.target.closest('select');
         if (!select) return;
@@ -38,10 +34,14 @@
         e.preventDefault();
         e.stopPropagation();
         select.blur();
+
+        openMobileSelectSheet(select);
     }, true);
 
     function openMobileSelectSheet(select) {
         closeActiveSheet();
+        // Clean up any orphaned backdrops/sheets left by interrupted animations
+        document.querySelectorAll('.mobile-select-backdrop, .mobile-select-sheet').forEach(el => el.remove());
 
         // Determine title
         let title = 'Seleccionar opción';
