@@ -29,7 +29,9 @@ const {
   assertSoporteItClean,
   assertChatNullSafe,
   assertBitacorasXssEscaped,
-  assertProxyAndServiceWorker
+  assertProxyAndServiceWorker,
+  assertMobileSelectSheetWorks,
+  assertFieldApiUrlHiddenByDefault
 } = require('./e2e-helpers');
 
 async function runVjsSuite(browser, report) {
@@ -97,6 +99,8 @@ async function runVjsSuite(browser, report) {
     `Field #field-net-badge ("${fieldDomCheck.badgeText}") wrapped onto 2 lines: height=${fieldDomCheck.badgeHeight}px, white-space=${fieldDomCheck.badgeWhiteSpace}`
   );
   assertMonitorsClean(fieldMon, 'initial-field-load');
+  await assertFieldApiUrlHiddenByDefault(fieldPage, 'vjs-field-api-url-hidden');
+  report.vjs.fieldApiUrlHiddenPassed = true;
   await captureScreenshot(fieldPage, 'field-mobile-pairing.png');
   report.vjs.fieldPreloadAndIsolationPassed = true;
 
@@ -122,6 +126,7 @@ async function runVjsSuite(browser, report) {
   let createdQaCompanyCode = null;
   let initialSettingsSnap = null;
   let preservedCompanyId = null;
+  let opsCleanedUp = false;
 
   try {
     await loginAccount(opsPage, VJS_URL, 'vjs-ops-desktop');
@@ -1156,10 +1161,20 @@ async function runVjsSuite(browser, report) {
     assert.strictEqual(storeCleanup.remainingQaMatches, 0, 'Leftover [QA-E2E] matches remain in vjs_gateway_store.json');
     assert.strictEqual(storeCleanup.protectedCompanyIntact, true, 'Protected company EcoReciclaje Caribe SRL (9156873510) missing or inactive in vjs_gateway_store.json');
     report.vjs.storeCleanup = storeCleanup;
+    opsCleanedUp = true;
 
     assertMonitorsClean(opsMon, 'ops-desktop-end');
     report.vjs.opsDesktopPassed = true;
   } finally {
+    if (!opsCleanedUp) {
+      try {
+        if (initialSettingsSnap) await restoreUserSettings(opsPage, initialSettingsSnap);
+        await cleanupQaRecordsInBrowser(opsPage, 'ops-desktop-finally-cleanup');
+      } catch (_) {}
+      try {
+        cleanupQaGatewayStoreEntries(VJS_STORE_PATH);
+      } catch (_) {}
+    }
     await fieldCtx.close();
     await opsCtx.close();
   }
@@ -1182,6 +1197,8 @@ async function runVjsSuite(browser, report) {
     await assertNoEmptySrcImages(omPage, 'ops-mobile-boot');
     await assertToastBelowTopbarNoDupIcon(omPage, 'ops-mobile-boot', `${qaTag} Toast Ops Mobile`);
     await assertHistorialKpiGridAndCurrency(omPage, 'ops-mobile-historial', true);
+    await assertMobileSelectSheetWorks(omPage, '#history-filter-type', 'ops-mobile-select-sheet');
+    report.vjs.opsMobileSelectSheetPassed = true;
     await captureScreenshot(omPage, 'ops-mobile-dashboard.png');
 
     // Verify all 5 #bottom-nav buttons work cleanly on Ops mobile

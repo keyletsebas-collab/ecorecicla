@@ -44,5 +44,6 @@ dist-linux/
 test-automation/downloads/
 test-automation/screenshots/
 test-automation/e2e-summary.json
+test-automation/qa-full-report.json
 
 

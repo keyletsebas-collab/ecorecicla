@@ -27,7 +27,8 @@ const {
   assertSoporteItClean,
   assertChatNullSafe,
   assertBitacorasXssEscaped,
-  assertProxyAndServiceWorker
+  assertProxyAndServiceWorker,
+  assertMobileSelectSheetWorks
 } = require('./e2e-helpers');
 
 async function runCentralSuite(browser, report) {
@@ -59,6 +60,7 @@ async function runCentralSuite(browser, report) {
   let createdQaCompanyCode = null;
   let initialSettingsSnap = null;
   let preservedCompanyId = null;
+  let desktopCleanedUp = false;
 
   try {
     // 1. Login screen screenshot & login
@@ -1064,12 +1066,19 @@ async function runCentralSuite(browser, report) {
       const postCleanupSess = await page.evaluate(() => JSON.parse(localStorage.getItem('recim_session') || '{}'));
       assert.strictEqual(String(postCleanupSess.familyId), String(preservedCompanyId), 'Live company familyId must remain intact after QA cleanup!');
     }
+    desktopCleanedUp = true;
 
     // Dismiss any stray dialog
     await dismissAppDialogIfVisible(page, 300);
     assertMonitorsClean(monitors);
     report.central.desktopPassed = true;
   } finally {
+    if (!desktopCleanedUp) {
+      try {
+        if (initialSettingsSnap) await restoreUserSettings(page, initialSettingsSnap);
+        await cleanupQaRecordsInBrowser(page, 'central-desktop-finally-cleanup');
+      } catch (_) {}
+    }
     await desktopCtx.close();
   }
 
@@ -1092,6 +1101,8 @@ async function runCentralSuite(browser, report) {
     await assertNoEmptySrcImages(mPage, 'central-mobile-boot');
     await assertToastBelowTopbarNoDupIcon(mPage, 'central-mobile-boot', `${qaTag} Toast Mobile`);
     await assertHistorialKpiGridAndCurrency(mPage, 'central-mobile-historial', true);
+    await assertMobileSelectSheetWorks(mPage, '#history-filter-type', 'central-mobile-select-sheet');
+    report.central.mobileSelectSheetPassed = true;
     await captureScreenshot(mPage, 'central-mobile-dashboard.png');
 
     // Verify all 5 #bottom-nav buttons work cleanly on mobile

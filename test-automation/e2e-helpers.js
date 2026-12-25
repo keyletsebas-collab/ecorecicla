@@ -955,6 +955,196 @@ async function assertProxyAndServiceWorker(page, baseUrl, label) {
   assert.ok(swText.includes('CACHE_NAME') && swText.includes('addEventListener'), `[${label}] /service-worker.js missing expected SW handlers`);
 }
 
+/**
+ * Verifies the custom mobile bottom-sheet <select> picker on mobile viewports (390x844):
+ * 1. Touch pointerdown alone (e.g. vertical scroll) MUST NOT trigger a stuck blur overlay.
+ * 2. Real tap/click opens .mobile-select-sheet.visible ABOVE .mobile-select-backdrop (zIndex sheet > backdrop).
+ * 3. document.elementFromPoint() on the first option hits the sheet itself, NOT the backdrop.
+ * 4. Tapping an option updates <select>.value and cleanly removes both backdrop & sheet.
+ * 5. Re-opening and tapping #mobile-sheet-close-btn removes both backdrop & sheet with zero orphans.
+ */
+async function assertMobileSelectSheetWorks(page, selectSelector, label) {
+  const selectLoc = page.locator(selectSelector).first();
+  await selectLoc.scrollIntoViewIfNeeded();
+  await selectLoc.waitFor({ state: 'visible', timeout: 8000 });
+
+  const initial = await selectLoc.evaluate((el) => ({
+    value: el.value,
+    optionValues: Array.from(el.options).filter((o) => !o.disabled).map((o) => o.value)
+  }));
+  assert.ok(
+    initial.optionValues.length >= 2,
+    `[${label}] Expected >= 2 enabled options in ${selectSelector}, got ${initial.optionValues.length}`
+  );
+
+  // 1. Scroll safety: pointerdown without click must NEVER open the sheet/backdrop
+  await selectLoc.evaluate((el) => {
+    el.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      pointerType: 'touch'
+    }));
+  });
+  await page.waitForTimeout(220);
+  const strayAfterPointerDown = await page.evaluate(() =>
+    document.querySelectorAll('.mobile-select-backdrop, .mobile-select-sheet').length
+  );
+  assert.strictEqual(
+    strayAfterPointerDown,
+    0,
+    `[${label}] pointerdown alone opened mobile-select overlay (causes scroll-freeze blur bug on Android)`
+  );
+
+  // 2. Real tap/click opens sheet cleanly ABOVE backdrop & interactive via elementFromPoint
+  await selectLoc.click();
+  const sheetLoc = page.locator('.mobile-select-sheet.visible').first();
+  await sheetLoc.waitFor({ state: 'visible', timeout: 5000 });
+  await page.waitForTimeout(380);
+
+  const stacking = await page.evaluate(() => {
+    const backdrop = document.querySelector('.mobile-select-backdrop');
+    const sheet = document.querySelector('.mobile-select-sheet');
+    if (!backdrop || !sheet) return { ok: false, reason: 'missing backdrop or sheet' };
+
+    const backdropZ = parseInt(getComputedStyle(backdrop).zIndex, 10) || 0;
+    const sheetZ = parseInt(getComputedStyle(sheet).zIndex, 10) || 0;
+    const sRect = sheet.getBoundingClientRect();
+    const firstItem = sheet.querySelector('.mobile-select-item');
+    const iRect = firstItem ? firstItem.getBoundingClientRect() : null;
+    const hitEl = iRect ? document.elementFromPoint(iRect.left + iRect.width / 2, iRect.top + iRect.height / 2) : null;
+
+    return {
+      ok: true,
+      backdropZ,
+      sheetZ,
+      sheetVisibleInViewport: sRect.height > 60 && sRect.top >= 0 && sRect.bottom <= window.innerHeight + 2,
+      hitInsideSheet: Boolean(hitEl && sheet.contains(hitEl)),
+      hitClass: hitEl ? (hitEl.className || hitEl.tagName) : 'null',
+      itemCount: sheet.querySelectorAll('.mobile-select-item').length
+    };
+  });
+
+  assert.strictEqual(stacking.ok, true, `[${label}] Mobile select DOM incomplete: ${JSON.stringify(stacking)}`);
+  assert.ok(
+    stacking.sheetZ > stacking.backdropZ,
+    `[${label}] Z-index inversion! sheet (${stacking.sheetZ}) must be ABOVE backdrop (${stacking.backdropZ})`
+  );
+  assert.strictEqual(
+    stacking.sheetVisibleInViewport,
+    true,
+    `[${label}] Mobile select sheet is clipped or outside viewport: ${JSON.stringify(stacking)}`
+  );
+  assert.strictEqual(
+    stacking.hitInsideSheet,
+    true,
+    `[${label}] Backdrop/overlay intercepted tap at option center (hit="${stacking.hitClass}")`
+  );
+  assert.ok(stacking.itemCount >= 2, `[${label}] Expected >= 2 rendered sheet items, got ${stacking.itemCount}`);
+
+  // 3. Tapping a different option updates <select> value and cleanly removes overlay
+  const targetItem = sheetLoc.locator('.mobile-select-item:not(.selected)').first();
+  const hasUnselected = (await targetItem.count()) > 0;
+  await (hasUnselected ? targetItem : sheetLoc.locator('.mobile-select-item').first()).click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('.mobile-select-backdrop, .mobile-select-sheet').length === 0,
+    null,
+    { timeout: 3000 }
+  );
+
+  const afterSelectVal = await selectLoc.evaluate((el) => el.value);
+  if (hasUnselected) {
+    assert.notStrictEqual(
+      afterSelectVal,
+      initial.value,
+      `[${label}] Tapping unselected sheet item did not change ${selectSelector} value (still "${afterSelectVal}")`
+    );
+  }
+
+  // 4. Re-open and close via ✕ button (#mobile-sheet-close-btn) -> zero orphans
+  await selectLoc.click();
+  await sheetLoc.waitFor({ state: 'visible', timeout: 5000 });
+  await page.waitForTimeout(250);
+  await page.locator('#mobile-sheet-close-btn').click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('.mobile-select-backdrop, .mobile-select-sheet').length === 0,
+    null,
+    { timeout: 3000 }
+  );
+
+  // Restore original select value cleanly
+  await selectLoc.evaluate((el, origVal) => {
+    el.value = origVal;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }, initial.value);
+  await page.waitForTimeout(150);
+}
+
+/**
+ * Verifies Reciminsa Field hides the technical API URL input from regular drivers by default
+ * and only reveals it via the 5-tap secret IT toggle on .field-brand-badge.
+ */
+async function assertFieldApiUrlHiddenByDefault(fieldPage, label) {
+  const initialState = await fieldPage.evaluate(() => {
+    const grp = document.getElementById('field-api-url-group');
+    const pairing = document.getElementById('screen-pairing');
+    const input = document.getElementById('input-api-base');
+    return {
+      groupExists: Boolean(grp),
+      hasHiddenClass: Boolean(grp && grp.classList.contains('hidden')),
+      display: grp ? getComputedStyle(grp).display : null,
+      visibleTextHasUrlLabel: Boolean(pairing && /URL\s+P[úu]blica\s+de\s+API/i.test(pairing.innerText || '')),
+      inputPlaceholder: input ? input.getAttribute('placeholder') : '',
+      hasResolver: typeof window.resolveFieldApiBase === 'function'
+    };
+  });
+
+  assert.strictEqual(initialState.groupExists, true, `[${label}] #field-api-url-group missing in Field DOM`);
+  assert.strictEqual(
+    initialState.hasHiddenClass && initialState.display === 'none',
+    true,
+    `[${label}] #field-api-url-group must be hidden for regular users (state=${JSON.stringify(initialState)})`
+  );
+  assert.strictEqual(
+    initialState.visibleTextHasUrlLabel,
+    false,
+    `[${label}] "URL Pública de API" leaked into visible pairing screen text`
+  );
+  assert.ok(
+    /reciminsa-ops-api\.onrender\.com/i.test(initialState.inputPlaceholder || ''),
+    `[${label}] #input-api-base placeholder missing cloud default: "${initialState.inputPlaceholder}"`
+  );
+
+  // Verify 5-tap secret IT toggle reveals and hides the field cleanly
+  const badge = fieldPage.locator('.field-brand-badge').first();
+  for (let i = 0; i < 5; i++) {
+    await badge.click();
+    await fieldPage.waitForTimeout(45);
+  }
+  const afterRevealDisplay = await fieldPage.evaluate(() => {
+    const grp = document.getElementById('field-api-url-group');
+    return grp ? { hidden: grp.classList.contains('hidden'), display: getComputedStyle(grp).display } : null;
+  });
+  assert.strictEqual(
+    Boolean(afterRevealDisplay && !afterRevealDisplay.hidden && afterRevealDisplay.display !== 'none'),
+    true,
+    `[${label}] 5-tap IT secret toggle did not reveal #field-api-url-group: ${JSON.stringify(afterRevealDisplay)}`
+  );
+
+  for (let i = 0; i < 5; i++) {
+    await badge.click();
+    await fieldPage.waitForTimeout(45);
+  }
+  const afterHideDisplay = await fieldPage.evaluate(() => {
+    const grp = document.getElementById('field-api-url-group');
+    return grp ? { hidden: grp.classList.contains('hidden'), display: getComputedStyle(grp).display } : null;
+  });
+  assert.strictEqual(
+    Boolean(afterHideDisplay && afterHideDisplay.hidden && afterHideDisplay.display === 'none'),
+    true,
+    `[${label}] Second 5-tap IT secret toggle did not re-hide #field-api-url-group: ${JSON.stringify(afterHideDisplay)}`
+  );
+}
+
 module.exports = {
   CENTRAL_URL,
   VJS_URL,
@@ -995,5 +1185,7 @@ module.exports = {
   assertSoporteItClean,
   assertChatNullSafe,
   assertBitacorasXssEscaped,
-  assertProxyAndServiceWorker
+  assertProxyAndServiceWorker,
+  assertMobileSelectSheetWorks,
+  assertFieldApiUrlHiddenByDefault
 };

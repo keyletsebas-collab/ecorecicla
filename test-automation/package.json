@@ -5,7 +5,12 @@
   "main": "run-e2e.js",
   "scripts": {
     "test": "node run-e2e.js",
-    "test:headless": "set HEADLESS=1&& node run-e2e.js"
+    "test:headless": "set HEADLESS=1&& node run-e2e.js",
+    "qa:all": "node run-full-qa.js",
+    "qa:all:headed": "node run-full-qa.js --headed",
+    "qa:excel": "node audit-excel-dgii.js",
+    "qa:ws": "node audit-ws-whatsapp.js",
+    "qa:field": "node audit-field-scenarios.js"
   },
   "keywords": ["playwright", "e2e", "reciminsa"],
   "author": "",

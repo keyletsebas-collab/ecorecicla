@@ -48,13 +48,15 @@ async function main() {
   const report = {
     startedAt: new Date().toISOString(),
     headless: process.env.HEADLESS === '1',
-    central: { desktopPassed: false, mobilePassed: false },
+    central: { desktopPassed: false, mobilePassed: false, mobileSelectSheetPassed: false },
     vjs: {
       fieldPreloadAndIsolationPassed: false,
+      fieldApiUrlHiddenPassed: false,
       liveTelemetryPropagated: false,
       deviceRevokedLockoutPassed: false,
       opsDesktopPassed: false,
-      opsMobilePassed: false
+      opsMobilePassed: false,
+      opsMobileSelectSheetPassed: false
     },
     downloads: [],
     screenshots: [],
@@ -90,11 +92,14 @@ async function main() {
   console.log('============================================================');
   console.log(`Central Desktop : ${report.central.desktopPassed ? 'PASS' : 'FAIL'}`);
   console.log(`Central Mobile  : ${report.central.mobilePassed ? 'PASS' : 'FAIL'}`);
+  console.log(`Central Select  : ${report.central.mobileSelectSheetPassed ? 'PASS' : 'FAIL'}`);
   console.log(`v.js Field Isol : ${report.vjs.fieldPreloadAndIsolationPassed ? 'PASS' : 'FAIL'}`);
+  console.log(`v.js Field URL  : ${report.vjs.fieldApiUrlHiddenPassed ? 'PASS' : 'FAIL'}`);
   console.log(`v.js Live GPS   : ${report.vjs.liveTelemetryPropagated ? 'PASS' : 'FAIL'}`);
   console.log(`v.js Revocation : ${report.vjs.deviceRevokedLockoutPassed ? 'PASS' : 'FAIL'}`);
   console.log(`v.js Ops Desktop: ${report.vjs.opsDesktopPassed ? 'PASS' : 'FAIL'}`);
   console.log(`v.js Ops Mobile : ${report.vjs.opsMobilePassed ? 'PASS' : 'FAIL'}`);
+  console.log(`v.js Ops Select : ${report.vjs.opsMobileSelectSheetPassed ? 'PASS' : 'FAIL'}`);
   console.log(`Downloads valid : ${report.downloads.length}`);
   console.log(`Screenshots     : ${report.screenshots.length}`);
   console.log(`Summary JSON    : ${summaryPath}`);
@@ -102,11 +107,14 @@ async function main() {
   if (
     !report.central.desktopPassed ||
     !report.central.mobilePassed ||
+    !report.central.mobileSelectSheetPassed ||
     !report.vjs.fieldPreloadAndIsolationPassed ||
+    !report.vjs.fieldApiUrlHiddenPassed ||
     !report.vjs.liveTelemetryPropagated ||
     !report.vjs.deviceRevokedLockoutPassed ||
     !report.vjs.opsDesktopPassed ||
     !report.vjs.opsMobilePassed ||
+    !report.vjs.opsMobileSelectSheetPassed ||
     report.errors.length > 0
   ) {
     process.exitCode = 1;
