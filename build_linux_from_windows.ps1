@@ -12,7 +12,7 @@ Write-Host "==========================================================" -Foregro
 
 if (-not (Test-Path "node_modules\@electron\packager") -or -not (Test-Path "node_modules\electron")) {
   Write-Host "Instalando dependencias Electron..." -ForegroundColor Yellow
-  npm install --no-audit --no-fund
+  npm install --no-audit --no-fund --omit=optional
   if ($LASTEXITCODE -ne 0) { throw "npm install fallo" }
 }
 

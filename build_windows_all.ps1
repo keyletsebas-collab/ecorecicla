@@ -83,7 +83,7 @@ if ($Target -eq "all" -or $Target -eq "ops") {
 Write-Host "`n[3/4] Publicando binarios Windows (.NET MAUI) y generando instaladores..." -ForegroundColor Yellow
 foreach ($app in $apps) {
   Write-Host "`n>>> Publicando $($app.Name) ($targetFx / win-x64)..." -ForegroundColor Cyan
-  dotnet publish $app.Csproj -f $targetFx -c Release -r win-x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishSingleFile=false
+  dotnet publish $app.Csproj -f $targetFx -c Release -p:TargetFrameworks=$targetFx -r win-x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishSingleFile=false
   if ($LASTEXITCODE -ne 0) { throw "Error en dotnet publish de $($app.Name)" }
 
   Write-Host ">>> Compilando instalador Inno Setup: $($app.Iss)..." -ForegroundColor Cyan
