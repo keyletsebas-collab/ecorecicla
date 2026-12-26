@@ -43,6 +43,9 @@ function getSettings() {
     if (shared.companyAddress) localSettings.companyAddress = shared.companyAddress;
     if (shared.companyLogo) localSettings.companyLogo = shared.companyLogo;
     if (shared.companySlogan) localSettings.companySlogan = shared.companySlogan;
+    if (shared.requireFieldConfirmation !== undefined) {
+      localSettings.requireFieldConfirmation = Boolean(shared.requireFieldConfirmation);
+    }
   } catch(e){}
   localSettings.currency = 'dop';
   return localSettings;
@@ -450,6 +453,26 @@ function renderSettingsPage(container) {
         }
       </div>
 
+      <!-- ===== RECEPCIÓN DE DATOS DESDE RECIMINSA FIELD ===== -->
+      <div class="card card--elevated settings-section" style="grid-column: span 2; border: 1px solid rgba(16,185,129,0.28);">
+        <h3 class="settings-section-title">🛰️ Recepción de Datos desde Reciminsa Field</h3>
+        <p style="font-size:0.82rem; color:var(--clr-text-muted); margin-bottom:14px;">
+          Elige si los pesajes (bitácoras) y egresos enviados por los choferes desde <strong>Reciminsa Field</strong> deben esperar confirmación manual en Ops o enviarse automáticamente directo a la Base de Datos.
+        </p>
+        <div class="form-group" style="margin-bottom:10px;">
+          <label class="form-label" for="set-field-require-confirm">¿Necesita confirmación en Ops para enviar datos a la Base de Datos?</label>
+          <select id="set-field-require-confirm" class="form-select" onchange="saveFieldConfirmationSetting(this.value)" ${!(typeof isCurrentUserAdminOrFounder === 'function' ? isCurrentUserAdminOrFounder() : true) ? 'disabled' : ''}>
+            <option value="true" ${settings.requireFieldConfirmation !== false ? 'selected' : ''}>✅ Sí — Requerir confirmación en Ops antes de guardar en BD</option>
+            <option value="false" ${settings.requireFieldConfirmation === false ? 'selected' : ''}>⚡ No — Enviar datos desde Reciminsa Field directo a la Base de Datos</option>
+          </select>
+        </div>
+        <div id="set-field-confirm-status-msg" style="font-size:0.78rem; padding:10px 12px; border-radius:8px; background:var(--clr-surface-2); border:1px solid var(--clr-border); color:var(--clr-text-secondary);">
+          ${settings.requireFieldConfirmation === false
+            ? '⚡ <strong>Envío directo activo:</strong> Las bitácoras y egresos enviados desde Field se guardan automáticamente en la Base de Datos sin esperar aprobación manual (las bitácoras registran únicamente su costo como Egreso; el Ingreso solo se genera al vender).'
+            : '🔒 <strong>Confirmación manual activa:</strong> Los registros de Field llegan primero a la Bandeja de Ops para revisarlos, editarlos y aceptarlos antes de guardarlos en la Base de Datos.'}
+        </div>
+      </div>
+
       <!-- ===== SOPORTE IT ===== -->
       <div class="card card--elevated settings-section" style="grid-column: span 2;">
         <h3 class="settings-section-title">${t('set.support_title')}</h3>
@@ -527,7 +550,95 @@ function renderSettingsPage(container) {
   // Update Google Drive status badge
   setTimeout(() => updateGDriveStatusDOM(), 0);
 
+  // Sync Field confirmation mode from Ops Gateway API
+  setTimeout(() => { if (typeof syncFieldConfirmationSettingFromApi === 'function') syncFieldConfirmationSettingFromApi(); }, 50);
+
 }
+
+function _getOpsSettingsDbId() {
+  try {
+    const s = JSON.parse(localStorage.getItem('recim_session') || '{}');
+    if (s.familyId) return `family_${s.familyId}`;
+    return s.accountId || 'default';
+  } catch (_) {
+    return 'default';
+  }
+}
+
+function _getOpsSettingsApiUrl(path) {
+  return typeof window.getOpsApiUrl === 'function' ? window.getOpsApiUrl(path) : path;
+}
+
+function _renderFieldConfirmStatusText(requireConfirm) {
+  const sel = document.getElementById('set-field-require-confirm');
+  if (sel) sel.value = requireConfirm ? 'true' : 'false';
+  const msg = document.getElementById('set-field-confirm-status-msg');
+  if (msg) {
+    msg.innerHTML = requireConfirm
+      ? '🔒 <strong>Confirmación manual activa:</strong> Los registros de Field llegan primero a la Bandeja de Ops para revisarlos, editarlos y aceptarlos antes de guardarlos en la Base de Datos.'
+      : '⚡ <strong>Envío directo activo:</strong> Las bitácoras y egresos enviados desde Field se guardan automáticamente en la Base de Datos sin esperar aprobación manual (las bitácoras registran únicamente su costo como Egreso; el Ingreso solo se genera al vender).';
+  }
+}
+
+async function saveFieldConfirmationSetting(val) {
+  const requireConfirm = String(val) !== 'false';
+  saveSetting('requireFieldConfirmation', requireConfirm, { skipCloud: true });
+  try {
+    const sharedKey = typeof userKey === 'function' ? userKey('recim_company_shared_settings') : 'recim_company_shared_settings';
+    const shared = JSON.parse(localStorage.getItem(sharedKey) || '{}');
+    shared.requireFieldConfirmation = requireConfirm;
+    shared._updatedAt = new Date().toISOString();
+    localStorage.setItem(sharedKey, JSON.stringify(shared));
+  } catch (_) {}
+
+  _renderFieldConfirmStatusText(requireConfirm);
+
+  try {
+    const sess = JSON.parse(localStorage.getItem('recim_session') || '{}');
+    await fetch(_getOpsSettingsApiUrl('/api/v1/ops/company-settings'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        db_id: _getOpsSettingsDbId(),
+        family_id: sess.familyId || null,
+        require_field_confirmation: requireConfirm
+      })
+    });
+  } catch (_) {}
+
+  if (typeof window.syncPushData === 'function') {
+    try { window.syncPushData(true); } catch (_) {}
+  }
+
+  showToast(
+    requireConfirm
+      ? '🔒 Confirmación manual en Ops activada para datos de Reciminsa Field'
+      : '⚡ Envío directo activado: Reciminsa Field guardará datos directo en la Base de Datos',
+    'success'
+  );
+}
+
+async function syncFieldConfirmationSettingFromApi() {
+  try {
+    const res = await fetch(_getOpsSettingsApiUrl(`/api/v1/ops/company-settings?db_id=${encodeURIComponent(_getOpsSettingsDbId())}`));
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.require_field_confirmation !== undefined) {
+      const serverVal = Boolean(data.require_field_confirmation);
+      saveSetting('requireFieldConfirmation', serverVal, { skipCloud: true });
+      try {
+        const sharedKey = typeof userKey === 'function' ? userKey('recim_company_shared_settings') : 'recim_company_shared_settings';
+        const shared = JSON.parse(localStorage.getItem(sharedKey) || '{}');
+        shared.requireFieldConfirmation = serverVal;
+        localStorage.setItem(sharedKey, JSON.stringify(shared));
+      } catch (_) {}
+      _renderFieldConfirmStatusText(serverVal);
+    }
+  } catch (_) {}
+}
+
+window.saveFieldConfirmationSetting = saveFieldConfirmationSetting;
+window.syncFieldConfirmationSettingFromApi = syncFieldConfirmationSettingFromApi;
 
 // ---- Google Drive Backup Handlers ----
 

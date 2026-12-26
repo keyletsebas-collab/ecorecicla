@@ -483,6 +483,11 @@ function ensureEmpresaRecord(store, dbId, empresaId, companyInfo = {}) {
     if (companyInfo.activo !== undefined) {
       empresa.activo = Boolean(companyInfo.activo);
     }
+    if (companyInfo.require_field_confirmation !== undefined) {
+      empresa.require_field_confirmation = Boolean(companyInfo.require_field_confirmation);
+    } else if (empresa.require_field_confirmation === undefined) {
+      empresa.require_field_confirmation = true;
+    }
     return empresa;
   }
 
@@ -492,6 +497,7 @@ function ensureEmpresaRecord(store, dbId, empresaId, companyInfo = {}) {
     nombre_comercial: nombreComercial,
     rnc,
     activo: companyInfo.activo !== false,
+    require_field_confirmation: companyInfo.require_field_confirmation !== undefined ? Boolean(companyInfo.require_field_confirmation) : true,
     created_at: nowIso
   };
   store.empresas.push(empresa);
@@ -613,11 +619,18 @@ function upsertCompanyCatalogsInStore(store, dbId, empresaId, catalogs = {}) {
 
       const priceObj = code && preciosMap[code] ? preciosMap[code] : null;
       const refPrice =
+        m.precio_compra_oficina !== undefined ? Number(m.precio_compra_oficina) :
         m.precio_referencia_oficina !== undefined ? Number(m.precio_referencia_oficina) :
         m.precio_referencia !== undefined ? Number(m.precio_referencia) :
         m.purchase !== undefined ? Number(m.purchase) :
         m.priceBuy !== undefined ? Number(m.priceBuy) :
         priceObj && priceObj.purchase !== undefined ? Number(priceObj.purchase) :
+        null;
+      const sellPrice =
+        m.precio_venta_oficina !== undefined ? Number(m.precio_venta_oficina) :
+        m.sell !== undefined ? Number(m.sell) :
+        m.priceSell !== undefined ? Number(m.priceSell) :
+        priceObj && priceObj.sell !== undefined ? Number(priceObj.sell) :
         null;
 
       let existing = store.materiales.find(
@@ -638,7 +651,11 @@ function upsertCompanyCatalogsInStore(store, dbId, empresaId, catalogs = {}) {
         existing.unidad_medida = m.unidad_medida || m.unit || existing.unidad_medida || 'kg';
         if (refPrice !== null && !isNaN(refPrice)) {
           existing.precio_referencia_oficina = refPrice;
+          existing.precio_compra_oficina = refPrice;
           existing.precio_referencia = refPrice;
+        }
+        if (sellPrice !== null && !isNaN(sellPrice)) {
+          existing.precio_venta_oficina = sellPrice;
         }
         existing.activo = nextActive;
         existing.updated_at = nowIso;
@@ -647,6 +664,7 @@ function upsertCompanyCatalogsInStore(store, dbId, empresaId, catalogs = {}) {
         const resolvedPrice = (refPrice !== null && !isNaN(refPrice))
           ? refPrice
           : (defaultMatch ? defaultMatch.precio_referencia_oficina : 5.00);
+        const resolvedSell = (sellPrice !== null && !isNaN(sellPrice)) ? sellPrice : 0;
 
         store.materiales.push({
           id: store.counters.material++,
@@ -658,6 +676,8 @@ function upsertCompanyCatalogsInStore(store, dbId, empresaId, catalogs = {}) {
           categoria: m.categoria || m.category || (defaultMatch ? defaultMatch.categoria : 'Reciclables'),
           unidad_medida: m.unidad_medida || m.unit || 'kg',
           precio_referencia_oficina: resolvedPrice,
+          precio_compra_oficina: resolvedPrice,
+          precio_venta_oficina: resolvedSell,
           precio_referencia: resolvedPrice,
           activo: nextActive,
           created_at: nowIso,
@@ -687,11 +707,18 @@ function upsertCompanyCatalogsInStore(store, dbId, empresaId, catalogs = {}) {
     if (!pObj || typeof pObj !== 'object') return;
     const code = String(pObj.code || codeKey || '').toUpperCase();
     const purchase = Number(pObj.purchase);
-    if (!code || isNaN(purchase)) return;
+    const sell = Number(pObj.sell);
+    if (!code) return;
     const mat = store.materiales.find((x) => x.empresa_id === empresaId && x.code === code);
     if (mat) {
-      mat.precio_referencia_oficina = purchase;
-      mat.precio_referencia = purchase;
+      if (!isNaN(purchase)) {
+        mat.precio_referencia_oficina = purchase;
+        mat.precio_compra_oficina = purchase;
+        mat.precio_referencia = purchase;
+      }
+      if (!isNaN(sell)) {
+        mat.precio_venta_oficina = sell;
+      }
       mat.updated_at = nowIso;
     }
   });
@@ -898,11 +925,16 @@ async function hydrateCompanyCatalogsFromSupabase(store, dbId, force = false) {
       const precios = parseKey('recim_market_prices', {});
       const colaboradores = parseKey('recim_collaborators', []);
       const settings = parseKey('recim_settings', {});
+      const sharedSettings = parseKey('recim_company_shared_settings', {});
+      const reqConfirm = sharedSettings && sharedSettings.requireFieldConfirmation !== undefined
+        ? Boolean(sharedSettings.requireFieldConfirmation)
+        : (settings && settings.requireFieldConfirmation !== undefined ? Boolean(settings.requireFieldConfirmation) : undefined);
 
       const empresaId = deriveEmpresaId(dbId);
       upsertCompanyCatalogsInStore(store, dbId, empresaId, {
-        empresa_nombre: settings && (settings.companyName || settings.businessName),
-        empresa_rnc: settings && (settings.companyRnc || settings.rnc),
+        empresa_nombre: (sharedSettings && sharedSettings.companyName) || (settings && (settings.companyName || settings.businessName)),
+        empresa_rnc: (sharedSettings && sharedSettings.companyRNC) || (settings && (settings.companyRnc || settings.rnc)),
+        ...(reqConfirm !== undefined ? { require_field_confirmation: reqConfirm } : {}),
         materiales,
         clientes,
         precios,
@@ -911,6 +943,87 @@ async function hydrateCompanyCatalogsFromSupabase(store, dbId, force = false) {
       saveStore(store);
     }
   } catch (_) {}
+}
+
+// Guardado directo a la Base de Datos de la empresa (Supabase user_data) cuando
+// Reciminsa Ops tiene desactivada la confirmación manual (require_field_confirmation === false).
+// Regla contable estricta: las bitácoras SOLO generan Egreso (costo de compra) y NUNCA Ingreso hasta ser vendidas.
+async function appendFieldDirectEntriesToUserData(dbId, payload = {}) {
+  if (!CLOUD_STORE_ENABLED || !dbId || dbId === 'default') return false;
+  const newInvoices = Array.isArray(payload.invoices) ? payload.invoices : [];
+  const newEgresos = Array.isArray(payload.egresos) ? payload.egresos : [];
+  const newMaterials = Array.isArray(payload.newMaterials) ? payload.newMaterials : [];
+  if (newInvoices.length === 0 && newEgresos.length === 0 && newMaterials.length === 0) return false;
+
+  try {
+    const encodedId = encodeURIComponent(dbId);
+    const resp = await supabaseRestRequest('GET', `user_data?id=eq.${encodedId}&select=data&limit=1`);
+    const existingData = (resp.ok && Array.isArray(resp.data) && resp.data[0] && resp.data[0].data && typeof resp.data[0].data === 'object')
+      ? { ...resp.data[0].data }
+      : {};
+
+    const readArr = (key) => {
+      const raw = existingData[key];
+      if (Array.isArray(raw)) return [...raw];
+      if (typeof raw === 'string') {
+        try {
+          const p = JSON.parse(raw);
+          return Array.isArray(p) ? p : [];
+        } catch (_) { return []; }
+      }
+      return [];
+    };
+
+    if (newInvoices.length > 0) {
+      const invArr = readArr('recim_invoices');
+      for (const inv of newInvoices) {
+        if (!invArr.some((x) => String(x.id) === String(inv.id))) {
+          invArr.unshift(inv);
+        }
+      }
+      existingData.recim_invoices = invArr;
+    }
+
+    if (newEgresos.length > 0) {
+      const egrArr = readArr('recim_egresos');
+      for (const eg of newEgresos) {
+        const dup = egrArr.some((x) =>
+          (eg.ref && x.ref && String(x.ref) === String(eg.ref)) ||
+          (eg.id && x.id && String(x.id) === String(eg.id))
+        );
+        if (!dup) {
+          egrArr.unshift(eg);
+        }
+      }
+      existingData.recim_egresos = egrArr;
+    }
+
+    if (newMaterials.length > 0) {
+      const matArr = readArr('recim_material_codes');
+      for (const nm of newMaterials) {
+        const exists = matArr.some((m) => String(m.name || '').trim().toLowerCase() === String(nm.name || '').trim().toLowerCase());
+        if (!exists) {
+          matArr.push(nm);
+        }
+      }
+      existingData.recim_material_codes = matArr;
+    }
+
+    const up = await supabaseRestRequest(
+      'POST',
+      'user_data?on_conflict=id',
+      {
+        id: dbId,
+        data: existingData,
+        updated_at: new Date().toISOString()
+      },
+      { Prefer: 'resolution=merge-duplicates,return=minimal' }
+    );
+    return Boolean(up && up.ok);
+  } catch (err) {
+    console.warn('[API v1] Advertencia en guardado directo Field -> user_data:', err.message);
+    return false;
+  }
 }
 
 async function syncAcceptedBitacoraToSupabaseTable(entry) {
@@ -1187,6 +1300,54 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
   // BLOQUE A: ENDPOINTS PARA RECIMINSA FIELD (CAMPO - INSERT-ONLY)
   // ==========================================================================
 
+  // 1.0 POST /api/v1/device/check-code (Verificar si un Pairing Code recordado sigue vigente o el dispositivo sigue activo)
+  if (method === 'POST' && pathname === '/api/v1/device/check-code') {
+    const pairingCode = String(body.pairing_code || '').trim().toUpperCase();
+    const androidId = String(body.android_id || req.headers['x-android-id'] || '').trim();
+    if (!pairingCode) {
+      return sendJson(res, 200, { ok: true, valid: false, status: 'EMPTY' });
+    }
+    const codeHash = sha256Hex(pairingCode);
+    const nowMs = Date.now();
+
+    // Caso A: Código pendiente dentro de su ventana de 15 min
+    const pendingColab = store.colaboradores.find((c) => c.pairing_code_hash === codeHash);
+    if (pendingColab) {
+      const expiresMs = pendingColab.pairing_expires_at ? new Date(pendingColab.pairing_expires_at).getTime() : 0;
+      const emp = ensureEmpresaRecord(store, pendingColab.db_id, pendingColab.empresa_id);
+      if (expiresMs > nowMs && pendingColab.estado_activo !== false && emp.activo !== false) {
+        return sendJson(res, 200, {
+          ok: true,
+          valid: true,
+          status: 'PENDING_PAIRING',
+          colaborador_nombre: pendingColab.nombre,
+          expires_at: pendingColab.pairing_expires_at
+        });
+      }
+    }
+
+    // Caso B: El mismo dispositivo ya fue vinculado con ese código y sigue activo
+    if (androidId) {
+      const activeDev = store.dispositivos_campo.find(
+        (d) => d.android_id === androidId && d.activo !== false && d.last_pairing_code_hash === codeHash
+      );
+      if (activeDev) {
+        const colab = store.colaboradores.find((c) => c.id === activeDev.colaborador_id);
+        const emp = ensureEmpresaRecord(store, activeDev.db_id, activeDev.empresa_id);
+        if (colab && colab.estado_activo !== false && emp.activo !== false) {
+          return sendJson(res, 200, {
+            ok: true,
+            valid: true,
+            status: 'ALREADY_PAIRED',
+            colaborador_nombre: colab.nombre
+          });
+        }
+      }
+    }
+
+    return sendJson(res, 200, { ok: true, valid: false, status: 'EXPIRED_OR_REVOKED' });
+  }
+
   // 1. POST /api/v1/device/pair (Sección 2.1: Validación Atómica, Dispositivo Único y UPSERT)
   if (method === 'POST' && pathname === '/api/v1/device/pair') {
     const pairingCode = String(body.pairing_code || '').trim().toUpperCase();
@@ -1251,6 +1412,8 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
       device.colaborador_external_id = colab.external_id;
       device.device_model = deviceModel;
       device.api_token_hash = apiTokenHash;
+      device.last_pairing_code_hash = codeHash;
+      device.last_pairing_code = pairingCode;
       device.activo = true;
       device.en_turno = true;
       device.revoked_at = null;
@@ -1266,6 +1429,8 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         android_id: androidId,
         device_model: deviceModel,
         api_token_hash: apiTokenHash,
+        last_pairing_code_hash: codeHash,
+        last_pairing_code: pairingCode,
         activo: true,
         en_turno: true,
         revoked_at: null,
@@ -1300,6 +1465,8 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
       ok: true,
       success: true,
       api_key: rawApiKey,
+      pairing_code: pairingCode,
+      require_field_confirmation: empresa.require_field_confirmation !== false,
       device_id: device.id,
       empresa_id: colab.empresa_id,
       colaborador_id: colab.id,
@@ -1357,6 +1524,8 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
     return sendJson(res, 200, {
       authenticated: true,
       nombre_empleado: colaborador.nombre,
+      pairing_code: device.last_pairing_code || null,
+      require_field_confirmation: empresa.require_field_confirmation !== false,
       server_time: serverTimeIso,
       colaborador: {
         id: colaborador.id,
@@ -1632,9 +1801,15 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         : (item.longitud !== undefined && item.longitud !== null ? Number(item.longitud) : device.last_longitude);
       const precisionGps = item.precision_gps !== undefined && item.precision_gps !== null ? Number(item.precision_gps) : (device.last_accuracy || null);
 
-      const refPrice = matObj && typeof matObj.precio_referencia_oficina === 'number'
-        ? matObj.precio_referencia_oficina
-        : (matObj && typeof matObj.precio_referencia === 'number' ? matObj.precio_referencia : 0);
+      const refPrice = matObj && typeof matObj.precio_compra_oficina === 'number'
+        ? matObj.precio_compra_oficina
+        : (matObj && typeof matObj.precio_referencia_oficina === 'number'
+            ? matObj.precio_referencia_oficina
+            : (matObj && typeof matObj.precio_referencia === 'number' ? matObj.precio_referencia : 0));
+      const refSellPrice = matObj && typeof matObj.precio_venta_oficina === 'number'
+        ? matObj.precio_venta_oficina
+        : 0;
+      const autoApproveDirect = empresa.require_field_confirmation === false;
 
       // Si viene asociado a un punto de recolección programado, marcarlo completado hoy
       const puntoId = item.punto_recoleccion_id ? Number(item.punto_recoleccion_id) : null;
@@ -1664,6 +1839,8 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         es_material_nuevo: isCustomMaterial,
         unidad_medida: unitCheck.unidad_medida,
         cantidad: unitCheck.cantidad,
+        precio_compra: refPrice,
+        precio_venta: refSellPrice,
         precio_referencia: refPrice,
         precio_referencia_oficina: refPrice,
         cliente_origen_id: cliObj ? cliObj.id : null,
@@ -1684,9 +1861,10 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         notas: String(item.notas || '').trim(),
         timestamp_captura: item.timestamp_captura || serverSyncIso,
         sincronizado_at: serverSyncIso,
-        estado_aprobacion: 'PENDIENTE',
-        guardado_en_supabase: false,
-        accepted_at: null
+        estado_aprobacion: autoApproveDirect ? 'ACEPTADA' : 'PENDIENTE',
+        auto_aprobada: autoApproveDirect,
+        guardado_en_supabase: autoApproveDirect,
+        accepted_at: autoApproveDirect ? serverSyncIso : null
       };
 
       store.bitacoras.unshift(newBitacora);
@@ -1695,9 +1873,99 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
 
     saveStore(store);
 
+    // Si Ops configuró confirmación = NO (require_field_confirmation === false),
+    // enviar automáticamente las bitácoras recién recibidas a la Base de Datos (Supabase).
+    // Regla contable estricta: se registra SOLO Egreso (costo compra), NUNCA Ingreso hasta ser vendida.
+    const autoSavedDirect = empresa.require_field_confirmation === false;
+    if (autoSavedDirect && syncedUuids.length > 0) {
+      const directBitacoras = store.bitacoras.filter((b) => syncedUuids.includes(b.client_record_uuid));
+      const directInvoices = [];
+      const directEgresos = [];
+      const directNewMaterials = [];
+
+      for (const b of directBitacoras) {
+        syncAcceptedBitacoraToSupabaseTable(b).catch(() => {});
+        const fecha = String(b.timestamp_captura || serverSyncIso).slice(0, 10);
+        const qtyVal = Number(b.cantidad || b.peso_kg || 0);
+        const pBuy = Number(b.precio_compra ?? b.precio_referencia ?? 0);
+        const pSell = Number(b.precio_venta ?? 0);
+        const totalCompra = +(qtyVal * pBuy).toFixed(2);
+        const totalVenta = +(qtyVal * pSell).toFixed(2);
+        const invId = `BIT-FIELD-${b.id}`;
+
+        directInvoices.push({
+          id: invId,
+          type: 'basica',
+          typeName: 'Bitácora (Campo Directo BD)',
+          source: 'RECIMINSA_FIELD_DIRECT',
+          autoApproved: true,
+          client: b.cliente_nombre || 'Cliente de Campo',
+          clientId: b.cliente_external_id || (b.cliente_origen_id ? String(b.cliente_origen_id) : ''),
+          date: fecha,
+          notes: `${b.notas || ''} [GPS: ${b.latitud ?? 'N/A'}, ${b.longitud ?? 'N/A'}]`.trim(),
+          items: [
+            {
+              id: Date.now() + Math.random(),
+              matId: b.material_external_id || String(b.material_id || `custom-${b.id}`),
+              name: b.material_nombre || 'Material Reciclable',
+              icon: '♻️',
+              qty: qtyVal,
+              peso: Number(b.peso_kg || qtyVal || 0),
+              unit: b.unidad_medida || 'kg',
+              priceBuy: pBuy,
+              priceSell: pSell,
+              totalCompra,
+              totalVenta,
+              balance: +(totalVenta - totalCompra).toFixed(2)
+            }
+          ],
+          totalCompra,
+          totalVenta,
+          total: totalCompra,
+          balance: +(totalVenta - totalCompra).toFixed(2),
+          collaborator: b.colaborador_nombre || '',
+          createdAt: b.timestamp_captura || serverSyncIso,
+          approvedAt: serverSyncIso
+        });
+
+        if (totalCompra > 0) {
+          directEgresos.push({
+            id: `EGR-BITF-${b.id}`,
+            currency: 'DOP',
+            concept: `Compra Bitácora Campo #${b.id} – ${b.cliente_nombre || 'Cliente de Campo'} (${b.colaborador_nombre || 'Chofer'})`,
+            amount: totalCompra,
+            date: fecha,
+            category: 'Materiales',
+            ref: invId,
+            createdAt: serverSyncIso
+          });
+        }
+
+        if (b.es_material_nuevo && b.material_nombre) {
+          const cleanCode = String(b.material_nombre).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4) + String(b.id).slice(-2);
+          directNewMaterials.push({
+            id: `mat-field-${b.id}`,
+            code: cleanCode || `MAT${b.id}`,
+            name: b.material_nombre,
+            icon: '♻️',
+            unit: b.unidad_medida || 'kg',
+            priceBuy: pBuy,
+            priceSell: pSell
+          });
+        }
+      }
+
+      await appendFieldDirectEntriesToUserData(dbId, {
+        invoices: directInvoices,
+        egresos: directEgresos,
+        newMaterials: directNewMaterials
+      });
+    }
+
     return sendJson(res, 200, {
       ok: true,
       nombre_empleado: colaborador.nombre,
+      auto_saved_to_db: autoSavedDirect,
       synced_uuids: syncedUuids,
       duplicates_ignored: duplicatesIgnored,
       rejected_entries: rejectedEntries,
@@ -1754,6 +2022,7 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
       const latCap = item.latitud_captura !== undefined && item.latitud_captura !== null ? Number(item.latitud_captura) : device.last_latitude;
       const lngCap = item.longitud_captura !== undefined && item.longitud_captura !== null ? Number(item.longitud_captura) : device.last_longitude;
 
+      const autoApproveExp = empresa.require_field_confirmation === false;
       store.egresos_campo.unshift({
         id: store.counters.egreso++,
         client_record_uuid: clientUuid,
@@ -1772,18 +2041,40 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         longitud_captura: Number.isFinite(lngCap) ? lngCap : null,
         timestamp_captura: item.timestamp_captura || serverSyncIso,
         sincronizado_at: serverSyncIso,
-        estado_aprobacion: 'PENDIENTE',
+        estado_aprobacion: autoApproveExp ? 'ACEPTADA' : 'PENDIENTE',
+        auto_aprobada: autoApproveExp,
+        guardado_en_supabase: autoApproveExp,
         estado_registro: 'REGISTRADO',
         motivo_ajuste: null,
-        accepted_at: null
+        accepted_at: autoApproveExp ? serverSyncIso : null
       });
       syncedUuids.push(clientUuid);
     }
 
     saveStore(store);
+
+    const autoSavedExpDirect = empresa.require_field_confirmation === false;
+    if (autoSavedExpDirect && syncedUuids.length > 0) {
+      const directExps = (store.egresos_campo || [])
+        .filter((e) => syncedUuids.includes(e.client_record_uuid))
+        .map((e) => ({
+          id: `EGR-FIELD-${e.id}`,
+          currency: 'DOP',
+          concept: `${e.concepto} (${e.colaborador_nombre || 'Chofer'})`,
+          amount: Number(e.monto) || 0,
+          date: e.fecha || serverSyncIso.slice(0, 10),
+          category: e.categoria || 'Transporte',
+          notes: `${e.notas || ''} [Campo Directo BD · ${e.metodo_pago || 'Efectivo'}]`.trim(),
+          ref: `EGR-FIELD-${e.id}`,
+          createdAt: e.timestamp_captura || serverSyncIso
+        }));
+      await appendFieldDirectEntriesToUserData(device.db_id, { egresos: directExps });
+    }
+
     return sendJson(res, 200, {
       ok: true,
       nombre_empleado: colaborador.nombre,
+      auto_saved_to_db: autoSavedExpDirect,
       synced_uuids: syncedUuids,
       duplicates_ignored: duplicatesIgnored,
       rejected_entries: rejectedEntries,
@@ -1954,9 +2245,13 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
       (e) => dbId === 'default' ? true : e.db_id === dbId
     );
 
+    const empRecord = store.empresas.find((e) => dbId === 'default' ? true : e.db_id === dbId);
     return sendJson(res, 200, {
       server_time: new Date(serverNowMs).toISOString(),
       db_id: dbId,
+      empresa_settings: {
+        require_field_confirmation: empRecord ? empRecord.require_field_confirmation !== false : true
+      },
       devices: devicesOut,
       bitacoras: companyBitacoras,
       puntos_recoleccion: companyPoints,
@@ -2247,6 +2542,36 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
     return sendJson(res, 200, { success: true, empresa, revoked_devices: revokedDevices });
   }
 
+  // 8.c GET/POST /api/v1/ops/company-settings (Configurar si Field requiere confirmación manual en Ops o envía directo a BD)
+  if (method === 'GET' && pathname === '/api/v1/ops/company-settings') {
+    const dbId = String(parsedUrl.searchParams.get('db_id') || 'default').trim();
+    const empresaId = deriveEmpresaId(dbId);
+    const empresa = ensureEmpresaRecord(store, dbId, empresaId);
+    return sendJson(res, 200, {
+      success: true,
+      empresa_id: empresa.id,
+      db_id: empresa.db_id,
+      require_field_confirmation: empresa.require_field_confirmation !== false
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/v1/ops/company-settings') {
+    const dbId = String(body.db_id || 'default').trim();
+    const empresaId = body.empresa_id ? Number(body.empresa_id) : deriveEmpresaId(dbId, body.family_id);
+    const empresa = ensureEmpresaRecord(store, dbId, empresaId, body);
+    if (body.require_field_confirmation !== undefined) {
+      empresa.require_field_confirmation = Boolean(body.require_field_confirmation);
+    }
+    empresa.updated_at = new Date().toISOString();
+    saveStore(store);
+    return sendJson(res, 200, {
+      success: true,
+      empresa_id: empresa.id,
+      db_id: empresa.db_id,
+      require_field_confirmation: empresa.require_field_confirmation !== false
+    });
+  }
+
   // 9. POST /api/v1/ops/bitacora/accept (Aceptar bitácora en Ops -> autoriza guardado en Supabase)
   if (method === 'POST' && pathname === '/api/v1/ops/bitacora/accept') {
     const entryId = Number(body.id);
@@ -2280,9 +2605,14 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
       entry.unidad_medida = String(body.unidad_medida).trim() || entry.unidad_medida || 'kg';
       wasAdjusted = true;
     }
-    if (body.precio_referencia !== undefined && !isNaN(Number(body.precio_referencia))) {
-      entry.precio_referencia = +Number(body.precio_referencia).toFixed(2);
-      entry.precio_referencia_oficina = entry.precio_referencia;
+    if (body.precio_compra !== undefined && !isNaN(Number(body.precio_compra))) {
+      entry.precio_compra = +Number(body.precio_compra).toFixed(2);
+      entry.precio_referencia = entry.precio_compra;
+      entry.precio_referencia_oficina = entry.precio_compra;
+    } else if (body.precio_referencia !== undefined && !isNaN(Number(body.precio_referencia))) {
+      entry.precio_compra = +Number(body.precio_referencia).toFixed(2);
+      entry.precio_referencia = entry.precio_compra;
+      entry.precio_referencia_oficina = entry.precio_compra;
     }
     if (body.notas !== undefined && String(body.notas).trim() !== entry.notas) {
       entry.notas = String(body.notas).trim();
@@ -2328,9 +2658,14 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
     if (body.unidad_medida !== undefined && String(body.unidad_medida).trim()) {
       entry.unidad_medida = String(body.unidad_medida).trim();
     }
-    if (body.precio_referencia !== undefined && !isNaN(Number(body.precio_referencia))) {
-      entry.precio_referencia = +Number(body.precio_referencia).toFixed(2);
-      entry.precio_referencia_oficina = entry.precio_referencia;
+    if (body.precio_compra !== undefined && !isNaN(Number(body.precio_compra))) {
+      entry.precio_compra = +Number(body.precio_compra).toFixed(2);
+      entry.precio_referencia = entry.precio_compra;
+      entry.precio_referencia_oficina = entry.precio_compra;
+    } else if (body.precio_referencia !== undefined && !isNaN(Number(body.precio_referencia))) {
+      entry.precio_compra = +Number(body.precio_referencia).toFixed(2);
+      entry.precio_referencia = entry.precio_compra;
+      entry.precio_referencia_oficina = entry.precio_compra;
     }
     if (body.notas !== undefined) entry.notas = String(body.notas).trim();
 

@@ -17,6 +17,7 @@ const STORAGE_KEYS = {
   EXPENSE_QUEUE: 'recim_field_vjs_expense_queue',
   POINTS: 'recim_field_vjs_collection_points',
   NOTIFIED: 'recim_field_vjs_notified_keys',
+  LAST_CODE: 'recim_field_vjs_last_pairing_code',
   HW_ID: 'recim_field_vjs_android_id',
   SHIFT_ACTIVE: 'recim_field_vjs_shift_active'
 };
@@ -207,6 +208,52 @@ function saveDeviceState(state) {
   localStorage.setItem(STORAGE_KEYS.STATE, serialized);
 }
 
+function getRememberedPairingCode() {
+  try {
+    const st = getDeviceState();
+    if (st && st.pairing_code) return String(st.pairing_code).trim().toUpperCase();
+  } catch (_) {}
+  try {
+    return String(localStorage.getItem(STORAGE_KEYS.LAST_CODE) || '').trim().toUpperCase();
+  } catch (_) {
+    return '';
+  }
+}
+
+function saveRememberedPairingCode(code) {
+  const norm = String(code || '').trim().toUpperCase();
+  if (!norm) {
+    try { localStorage.removeItem(STORAGE_KEYS.LAST_CODE); } catch (_) {}
+    return;
+  }
+  try { localStorage.setItem(STORAGE_KEYS.LAST_CODE, norm); } catch (_) {}
+}
+
+function clearRememberedPairingCode() {
+  try { localStorage.removeItem(STORAGE_KEYS.LAST_CODE); } catch (_) {}
+  const hint = document.getElementById('pairing-code-remembered-hint');
+  if (hint) {
+    hint.textContent = '';
+    hint.classList.add('hidden');
+  }
+}
+
+function renderFieldSessionMetaBadges(state) {
+  const codeEl = document.getElementById('op-pairing-code');
+  const modeEl = document.getElementById('op-db-mode-badge');
+  const activeCode = (state && state.pairing_code) || getRememberedPairingCode();
+  if (codeEl) {
+    codeEl.textContent = activeCode ? `🔑 Código recordado: ${activeCode}` : '';
+  }
+  if (modeEl) {
+    const directMode = state && state.require_field_confirmation === false;
+    modeEl.textContent = directMode
+      ? '⚡ Modo BD: Envío directo sin confirmación'
+      : '📥 Modo BD: Requiere confirmación en Ops';
+    modeEl.style.color = directMode ? '#34d399' : '#94a3b8';
+  }
+}
+
 function clearDeviceCredentials() {
   try {
     if (window.AndroidFieldBridge && typeof window.AndroidFieldBridge.clearSecureCredentials === 'function') {
@@ -214,6 +261,7 @@ function clearDeviceCredentials() {
     }
   } catch (_) {}
   localStorage.removeItem(STORAGE_KEYS.STATE);
+  clearRememberedPairingCode();
 }
 
 function getLocalCatalogs() {
@@ -343,6 +391,16 @@ function applyReactiveEmployeeIdentity(data) {
     updated = true;
   }
 
+  if (data.pairing_code && data.pairing_code !== state.pairing_code) {
+    state.pairing_code = String(data.pairing_code).trim().toUpperCase();
+    saveRememberedPairingCode(state.pairing_code);
+    updated = true;
+  }
+  if (data.require_field_confirmation !== undefined && Boolean(data.require_field_confirmation) !== Boolean(state.require_field_confirmation)) {
+    state.require_field_confirmation = Boolean(data.require_field_confirmation);
+    updated = true;
+  }
+
   if (updated) {
     saveDeviceState(state);
     const nameEl = document.getElementById('op-colab-name');
@@ -351,6 +409,7 @@ function applyReactiveEmployeeIdentity(data) {
     if (empEl && state.colaborador && state.colaborador.empresa_nombre) {
       empEl.textContent = state.colaborador.empresa_nombre;
     }
+    renderFieldSessionMetaBadges(state);
   }
 }
 
@@ -466,6 +525,9 @@ async function handleDevicePairing(e) {
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.api_key) {
+      if (res.status === 401 || res.status === 403) {
+        clearRememberedPairingCode();
+      }
       showFieldToast('❌ ' + (data.error || 'Código inválido o expirado (15 min)'));
       submitBtn.disabled = false;
       submitBtn.textContent = '🔗 Vincular Dispositivo y Sincronizar Catálogos';
@@ -479,6 +541,8 @@ async function handleDevicePairing(e) {
     const state = {
       api_base: apiBase,
       api_key: data.api_key,
+      pairing_code: data.pairing_code || pairingCode,
+      require_field_confirmation: data.require_field_confirmation !== false,
       device_id: data.device_id,
       android_id: androidId,
       device_model: deviceModel,
@@ -494,6 +558,7 @@ async function handleDevicePairing(e) {
     };
 
     saveDeviceState(state);
+    saveRememberedPairingCode(state.pairing_code);
     localStorage.setItem(STORAGE_KEYS.SHIFT_ACTIVE, 'true');
 
     if (Array.isArray(data.materiales) || Array.isArray(data.clientes)) {
@@ -1058,6 +1123,7 @@ async function flushOfflineBitacoraQueue(manual = false) {
   }
 
   let totalSyncedCount = 0;
+  let lastAutoSavedDirect = false;
 
   try {
     for (let offset = 0; offset < pending.length; offset += MAX_BATCH_SIZE) {
@@ -1098,6 +1164,7 @@ async function flushOfflineBitacoraQueue(manual = false) {
       }
 
       applyReactiveEmployeeIdentity(data);
+      if (data.auto_saved_to_db === true) lastAutoSavedDirect = true;
 
       const syncedAt = data.sincronizado_at || new Date().toISOString();
       const confirmedSet = new Set([
@@ -1117,6 +1184,7 @@ async function flushOfflineBitacoraQueue(manual = false) {
       queue.forEach((item) => {
         if (confirmedSet.has(item.client_record_uuid)) {
           item.is_synced = true;
+          item.auto_saved_to_db = Boolean(data.auto_saved_to_db);
           item.sincronizado_at = item.sincronizado_at || syncedAt;
           totalSyncedCount++;
         } else if (rejectedMap.has(item.client_record_uuid)) {
@@ -1129,7 +1197,11 @@ async function flushOfflineBitacoraQueue(manual = false) {
 
     renderOfflineQueueList();
     if (totalSyncedCount > 0) {
-      showFieldToast(`📤 ${totalSyncedCount} recogida(s) sincronizada(s) con Reciminsa Ops`);
+      showFieldToast(
+        lastAutoSavedDirect
+          ? `⚡ ${totalSyncedCount} recogida(s) guardada(s) directo en la Base de Datos`
+          : `📤 ${totalSyncedCount} recogida(s) sincronizada(s) con Reciminsa Ops`
+      );
       syncFieldCatalogs(false);
     }
   } catch (_) {
@@ -1209,6 +1281,7 @@ async function flushOfflineExpenseQueue(manual = false) {
   }
 
   let syncedCount = 0;
+  let lastAutoSavedExp = false;
   try {
     for (let offset = 0; offset < pending.length; offset += MAX_BATCH_SIZE) {
       const batch = pending.slice(offset, offset + MAX_BATCH_SIZE).map((item) => ({
@@ -1242,6 +1315,7 @@ async function flushOfflineExpenseQueue(manual = false) {
       }
 
       applyReactiveEmployeeIdentity(data);
+      if (data.auto_saved_to_db === true) lastAutoSavedExp = true;
       const syncedAt = data.sincronizado_at || new Date().toISOString();
       const okSet = new Set([
         ...(Array.isArray(data.synced_uuids) ? data.synced_uuids : []),
@@ -1251,6 +1325,7 @@ async function flushOfflineExpenseQueue(manual = false) {
       queue.forEach((item) => {
         if (okSet.has(item.client_record_uuid)) {
           item.is_synced = true;
+          item.auto_saved_to_db = Boolean(data.auto_saved_to_db);
           item.sincronizado_at = item.sincronizado_at || syncedAt;
           syncedCount++;
         }
@@ -1260,7 +1335,11 @@ async function flushOfflineExpenseQueue(manual = false) {
 
     renderOfflineQueueList();
     if (syncedCount > 0) {
-      showFieldToast(`💸 ${syncedCount} egreso(s) enviado(s) a Reciminsa Ops`);
+      showFieldToast(
+        lastAutoSavedExp
+          ? `⚡ ${syncedCount} egreso(s) guardado(s) directo en la Base de Datos`
+          : `💸 ${syncedCount} egreso(s) enviado(s) a Reciminsa Ops`
+      );
     }
   } catch (_) {
     renderOfflineQueueList();
@@ -1609,6 +1688,7 @@ function bootOperationScreen(options = {}) {
   }
 
   document.getElementById('op-android-id').textContent = `ID: ${state.android_id}`;
+  renderFieldSessionMetaBadges(state);
 
   applyShiftUiState();
   populateFieldSelects();
@@ -1697,6 +1777,49 @@ document.addEventListener('DOMContentLoaded', () => {
   const existingState = getDeviceState();
   if (existingState && existingState.api_key) {
     bootOperationScreen();
+    return;
+  }
+
+  // Recordar último Pairing Code ingresado si todavía sigue vigente en el servidor
+  const codeInput = document.getElementById('input-pairing-code');
+  const rememberedCode = getRememberedPairingCode();
+  if (codeInput) {
+    codeInput.addEventListener('input', () => {
+      const v = (codeInput.value || '').trim().toUpperCase();
+      if (v.length >= 6) saveRememberedPairingCode(v);
+    });
+    if (rememberedCode) {
+      codeInput.value = rememberedCode;
+      const hint = document.getElementById('pairing-code-remembered-hint');
+      if (navigator.onLine) {
+        const apiBase = resolveFieldApiBase(null);
+        fetch(`${apiBase}/api/v1/device/check-code`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pairing_code: rememberedCode, android_id: androidId })
+        })
+          .then((r) => r.ok ? r.json() : null)
+          .then((chk) => {
+            if (!chk) return;
+            if (chk.valid) {
+              if (hint) {
+                hint.textContent = `✅ Código recordado aún activo${chk.colaborador_nombre ? ' (' + chk.colaborador_nombre + ')' : ''} — toca Vincular`;
+                hint.classList.remove('hidden');
+              }
+            } else {
+              // Código expirado o revocado -> limpiar automáticamente
+              clearRememberedPairingCode();
+              if (codeInput.value.trim().toUpperCase() === rememberedCode) {
+                codeInput.value = '';
+              }
+            }
+          })
+          .catch(() => {});
+      } else if (hint) {
+        hint.textContent = '💾 Código recordado localmente (se validará al conectar)';
+        hint.classList.remove('hidden');
+      }
+    }
   }
 });
 

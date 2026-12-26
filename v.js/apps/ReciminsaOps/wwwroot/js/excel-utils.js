@@ -265,6 +265,8 @@ function buildCombinedFinanceSheet(incomes, expenses, invoices = []) {
                 type: 'income'
             });
         } else if (inv.type === 'basica') {
+            // Regla contable estricta: al recibir una bitácora SOLO entra el Egreso (costo de compra).
+            // El valor de venta NO genera ingreso en Flujo de Caja hasta que el material se vende.
             if (inv.totalCompra && inv.totalCompra > 0) {
                 combined.push({
                     date: inv.date,
@@ -273,16 +275,6 @@ function buildCombinedFinanceSheet(incomes, expenses, invoices = []) {
                     amount: inv.totalCompra,
                     notes: inv.notes || '',
                     type: 'expense'
-                });
-            }
-            if (inv.totalVenta && inv.totalVenta > 0) {
-                combined.push({
-                    date: inv.date,
-                    category: 'Materiales (Venta)',
-                    concept: `Bitácora Venta: ${inv.id} – ${inv.client || ''}`,
-                    amount: inv.totalVenta,
-                    notes: inv.notes || '',
-                    type: 'income'
                 });
             }
         }
@@ -413,9 +405,9 @@ function exportarExcelResiduos(invoice) {
             ['Colaborador / Vendedor', cleanColab || '—'],
             ['Proveedor / Cliente', invoice.client || invoice.company || '—'],
             ['Total cantidad recibida', totalKg], 
-            [`Total comprado ${cur.code}`, totalCompra], 
-            [`Total vendido ${cur.code}`, totalVenta],
-            [`Ganancia total ${cur.code}`, totalVenta - totalCompra], 
+            [`Total comprado (Egreso) ${cur.code}`, totalCompra], 
+            [isSaleDoc ? `Total vendido ${cur.code}` : `Valor est. al vender (sin ingreso aún) ${cur.code}`, totalVenta],
+            [isSaleDoc ? `Ganancia total ${cur.code}` : `Ganancia proyectada al vender ${cur.code}`, totalVenta - totalCompra], 
             ['Residuo principal', principal.name || principal.desc || '—'], 
             ['Usuario', getUsuarioNombre()]
         ];
@@ -847,7 +839,9 @@ function _importExcelManual(workbook) {
                 inv.totalCompra = inv.items.reduce((s, it) => s + (it.totalCompra || 0), 0);
                 inv.totalVenta = inv.items.reduce((s, it) => s + (it.totalVenta || 0), 0);
                 inv.balance = inv.totalVenta - inv.totalCompra;
-                inv.total = inv.totalVenta > 0 ? inv.totalVenta : (inv.totalCompra || inv.balance || 0);
+                inv.total = inv.type === 'basica'
+                    ? (inv.totalCompra || 0)
+                    : (inv.totalVenta > 0 ? inv.totalVenta : (inv.totalCompra || inv.balance || 0));
             });
             parsed.invoices = Object.values(invMap);
 

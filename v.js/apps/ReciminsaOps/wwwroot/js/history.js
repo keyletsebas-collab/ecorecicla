@@ -14,7 +14,9 @@ function getAllHistoryItems() {
     ...i,
     date: i.date || (i.createdAt ? i.createdAt.split('T')[0] : (i.fecha ? i.fecha.split('T')[0] : new Date().toISOString().split('T')[0])),
     itemType: 'invoice',
-    total: i.total !== undefined ? i.total : (i.totalVenta || 0)
+    total: i.type === 'basica'
+      ? (i.totalCompra !== undefined ? i.totalCompra : (i.total || 0))
+      : (i.total !== undefined ? i.total : (i.totalVenta || 0))
   }));
   const normIngresos = ingresos.map(i => ({
     ...i,
@@ -51,6 +53,12 @@ function getUnifiedFinancialSummary(items) {
       const hasIncomeRef = items.some(ing => (ing.itemType === 'ingreso' || ing.type === 'ingreso') && String(ing.ref) === String(i.id));
       if (!hasIncomeRef) {
         totalIncome += (i.total !== undefined ? i.total : (i.totalVenta || 0));
+      }
+    } else if (i.itemType === 'invoice' && i.type === 'basica') {
+      // Bitácora: SOLO suma al egreso (costo de compra) si aún no existe su asiento en egresos; NUNCA suma a ingresos
+      const hasExpenseRef = items.some(eg => (eg.itemType === 'egreso' || eg.type === 'egreso') && String(eg.ref) === String(i.id));
+      if (!hasExpenseRef && (Number(i.totalCompra) || 0) > 0) {
+        totalExpense += Number(i.totalCompra) || 0;
       }
     }
   });
@@ -535,14 +543,15 @@ function renderSingleInvoiceCard(inv) {
   } else if (isBasica) {
     totalsSection = `
       <div class="invoice-summary" style="margin-top:12px;">
-        <div class="invoice-summary-row">
-          <span class="invoice-summary-label">Total Compra (Egreso)</span>
-          <span class="invoice-summary-value" style="color:#f87171;">${inv.totalCompra > 0 ? '-' : ''}${formatMoney(inv.totalCompra)}</span>
-        </div>
         <div class="invoice-summary-row total">
-          <span class="invoice-summary-label">Balance Neto</span>
-          <span class="invoice-summary-value" style="color:${inv.balance >= 0 ? 'var(--clr-primary-light)' : '#f87171'}">${formatMoney(inv.balance)}</span>
+          <span class="invoice-summary-label">Costo de Compra (Egreso)</span>
+          <span class="invoice-summary-value" style="color:#f87171;">${(inv.totalCompra || 0) > 0 ? '-' : ''}${formatMoney(inv.totalCompra || 0)}</span>
         </div>
+        ${(inv.totalVenta || 0) > 0 ? `
+        <div class="invoice-summary-row">
+          <span class="invoice-summary-label" style="color:var(--clr-text-muted); font-size:0.82rem;">Valor Est. al Vender (sin ingreso aún)</span>
+          <span class="invoice-summary-value" style="color:var(--clr-text-muted); font-size:0.86rem;">${formatMoney(inv.totalVenta || 0)}</span>
+        </div>` : ''}
       </div>`;
   } else {
     totalsSection = `
@@ -571,8 +580,8 @@ function renderSingleInvoiceCard(inv) {
   if (!isIngreso && !isEgreso && (inv.payMethod || inv.paymentMethod)) {
     cardMeta += ` &bull; 💳 ${inv.payMethod || inv.paymentMethod}`;
   }
-  const displayTotal = (isEgreso && inv.total > 0) ? `-${formatMoney(inv.total, inv.currency || 'DOP')}` : ((isIngreso && inv.total > 0) ? `+${formatMoney(inv.total, inv.currency || 'DOP')}` : formatMoney(inv.total, inv.currency || 'DOP'));
-  const totalColor = isEgreso ? '#f87171' : (isIngreso ? 'var(--clr-primary-light)' : 'inherit');
+  const displayTotal = ((isEgreso || isBasica) && inv.total > 0) ? `-${formatMoney(inv.total, inv.currency || 'DOP')}` : ((isIngreso && inv.total > 0) ? `+${formatMoney(inv.total, inv.currency || 'DOP')}` : formatMoney(inv.total, inv.currency || 'DOP'));
+  const totalColor = (isEgreso || isBasica) ? '#f87171' : (isIngreso ? 'var(--clr-primary-light)' : 'inherit');
 
   const isEn = (getSettings().language === 'en');
   let headersHtml = '';
@@ -1392,6 +1401,11 @@ function drawTradingFinanzasChart(items) {
       const hasIncomeRef = items.some(ing => (ing.itemType === 'ingreso' || ing.type === 'ingreso') && String(ing.ref) === String(i.id));
       if (!hasIncomeRef) {
         monthly[monthKey].income += (i.total !== undefined ? i.total : (i.totalVenta || 0));
+      }
+    } else if (i.itemType === 'invoice' && i.type === 'basica') {
+      const hasExpenseRef = items.some(eg => (eg.itemType === 'egreso' || eg.type === 'egreso') && String(eg.ref) === String(i.id));
+      if (!hasExpenseRef && (Number(i.totalCompra) || 0) > 0) {
+        monthly[monthKey].expense += Number(i.totalCompra) || 0;
       }
     }
   });

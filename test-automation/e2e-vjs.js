@@ -173,8 +173,17 @@ async function runVjsSuite(browser, report) {
       }, null, { timeout: 10000 }).catch(() => {});
       const destroyVisible = await opsPage.locator('#btn-destroy-family').isVisible().catch(() => false);
       assert.strictEqual(destroyVisible, true, 'Ops Founder/CEO should see #btn-destroy-family on live company');
-      await opsPage.waitForTimeout(400);
-      await opsPage.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
+      const fieldConfirmSelect = opsPage.locator('#set-field-require-confirm');
+      await fieldConfirmSelect.waitFor({ state: 'visible', timeout: 5000 });
+      assert.strictEqual(await fieldConfirmSelect.inputValue(), 'true', 'Ops Ajustes #set-field-require-confirm should default to true');
+      // Let any pre-reload Supabase pull & family member fetch finish cleanly so reload strictly tests BUG-006 itself
+      await opsPage.evaluate(() => (typeof window.syncPullData === 'function' ? window.syncPullData().catch(() => {}) : null));
+      await opsPage.waitForFunction(() => {
+        const el = document.getElementById('family-members-list');
+        return !el || !/Cargando|Loading|Carregando/i.test(el.innerText || '');
+      }, null, { timeout: 15000 }).catch(() => {});
+      await opsPage.waitForTimeout(1200);
+      await opsPage.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
       report.vjs.companyPreserved = preservedCompanyId;
     }
 
@@ -994,19 +1003,28 @@ async function runVjsSuite(browser, report) {
     const qaColabRowRev = opsPage.locator('#colab-list-table-body tr', { hasText: `${qaTag} Carlos` }).first();
     await qaColabRowRev.locator('button[onclick*="openPairingCodeModal"]').click();
     await opsPage.waitForSelector('button[onclick*="revokeColabFieldDevice"]', { state: 'visible', timeout: 5000 });
+    allowField403Revoke = true;
+    const revoke403Promise = fieldPage.waitForResponse(
+      (r) => r.url().includes('/api/v1/') && r.status() === 403,
+      { timeout: 15000 }
+    );
+
     await opsPage.click('button[onclick*="revokeColabFieldDevice"]');
     await acceptAppDialogIfVisible(opsPage, 6000);
     await opsPage.waitForTimeout(600);
     await opsPage.click('button[onclick*="closePairingCodeModal"]');
 
-    allowField403Revoke = true;
-    const [revokedRes] = await Promise.all([
-      fieldPage.waitForResponse(r => r.url().includes('/api/v1/') && r.status() === 403, { timeout: 10000 }),
-      fieldPage.click('button[onclick*="forceTelemetryPing"]')
-    ]);
+    // Trigger immediate telemetry ping if Field hasn't already auto-locked out on its 10s heartbeat
+    const pingBtn = fieldPage.locator('button[onclick*="forceTelemetryPing"]');
+    if (await pingBtn.isVisible().catch(() => false)) {
+      await pingBtn.click().catch(() => {});
+    }
+    const revokedRes = await revoke403Promise;
     const revJson = await revokedRes.json();
     assert.strictEqual(revJson.code, 'DEVICE_REVOKED', `Expected DEVICE_REVOKED code, got ${JSON.stringify(revJson)}`);
     await fieldPage.waitForSelector('#screen-pairing:not(.hidden)', { state: 'visible', timeout: 8000 });
+    const clearedCodeVal = await fieldPage.locator('#input-pairing-code').inputValue();
+    assert.strictEqual(clearedCodeVal, '', `Expected remembered pairing code cleared after revocation, got "${clearedCodeVal}"`);
     await captureScreenshot(fieldPage, 'field-mobile-revoked.png');
     report.vjs.deviceRevokedLockoutPassed = true;
 

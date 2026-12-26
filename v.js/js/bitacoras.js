@@ -66,9 +66,9 @@ function renderCountTab() {
         <div class="stat-sub">${t('bit.total_invested_sub')}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">${t('bit.total_projected')}</div>
+        <div class="stat-label">Valor Est. al Vender</div>
         <div class="stat-value stat-value--green">${formatMoney(grandTotal)}</div>
-        <div class="stat-sub">${t('bit.total_projected_sub')}</div>
+        <div class="stat-sub">No cuenta como ingreso hasta vender</div>
       </div>
     </div>
 
@@ -301,21 +301,21 @@ function removeBasicEntryRow(id) {
 }
 
 function calculateBatchTotals() {
-  let totalB = 0;
+  let totalCompra = 0;
+  let totalVenta = 0;
   document.querySelectorAll('.bitacora-row').forEach(row => {
     const qty = parseFloat(row.querySelector('.row-qty').value) || 0;
     const pbuy = parseFloat(row.querySelector('.row-pbuy').value) || 0;
     const psell = parseFloat(row.querySelector('.row-psell').value) || 0;
 
-    const subVenta = qty * psell;
-    const subCompra = qty * pbuy;
-    totalB += (subVenta - subCompra);
+    totalCompra += qty * pbuy;
+    totalVenta += qty * psell;
   });
 
   const label = document.getElementById('basic-live-totals');
   if (label) {
-    label.textContent = `${t('bit.net_balance')}: ${formatMoney(totalB)}`;
-    label.style.color = totalB >= 0 ? 'var(--clr-primary-light)' : '#f87171';
+    label.innerHTML = `<span style="color:#f87171;">Egreso Compra: -${formatMoney(totalCompra)}</span>` +
+      (totalVenta > 0 ? ` <span style="font-size:0.78rem; color:var(--clr-text-muted); font-weight:500;">(Venta est. al vender: ${formatMoney(totalVenta)} · sin ingreso aún)</span>` : '');
   }
 }
 
@@ -379,6 +379,7 @@ async function saveBasicInvoiceBatch() {
     items,
     totalCompra: totalC,
     totalVenta: totalV,
+    total: totalC,
     balance: balanceTotal,
     collaborator,
     createdAt: new Date().toISOString()
@@ -438,8 +439,8 @@ function renderBitacorasPage(container) {
               Panel de Bitácoras Recibidas por API (Reciminsa Field)
               <span id="ops-field-pending-badge" style="margin-left:8px; background:#f59e0b; color:#0a0f1d; font-size:0.75rem; padding:2px 8px; border-radius:999px; font-weight:800; white-space:nowrap; display:inline-block;">0 pendientes</span>
             </h3>
-            <p style="margin:3px 0 0 0; font-size:0.78rem; color:var(--clr-text-muted);">
-              🔒 Regla de seguridad: Las bitácoras enviadas desde dispositivos de campo <strong>solo se guardan en Supabase</strong> cuando son revisadas y <strong>Aceptadas</strong> en este panel.
+            <p id="ops-field-confirm-mode-desc" style="margin:3px 0 0 0; font-size:0.78rem; color:var(--clr-text-muted);">
+              🔒 Regla de seguridad: Las bitácoras enviadas desde dispositivos de campo <strong>solo se guardan en Supabase</strong> cuando son revisadas y <strong>Aceptadas</strong> en este panel (solo registran su costo como Egreso; sin Ingreso hasta vender).
             </p>
           </div>
         </div>
@@ -513,6 +514,30 @@ async function fetchFieldBitacorasForOpsPanel(showToastFeedback = false) {
     if (!res.ok) throw new Error('Error HTTP ' + res.status);
     const data = await res.json();
     const allBits = Array.isArray(data.bitacoras) ? data.bitacoras : [];
+    const reqConfirm = data.empresa_settings ? data.empresa_settings.require_field_confirmation !== false : true;
+
+    const modeDesc = document.getElementById('ops-field-confirm-mode-desc');
+    if (modeDesc) {
+      modeDesc.innerHTML = reqConfirm
+        ? '🔒 <strong>Confirmación manual activa:</strong> Las bitácoras de Field esperan tu revisión aquí antes de guardarse en la Base de Datos (solo generan Egreso por compra; el Ingreso se registra al vender). <a href="#" onclick="event.preventDefault(); navigate(\'ajustes\')" style="color:var(--clr-primary-light); text-decoration:underline;">Cambiar en Ajustes</a>'
+        : '⚡ <strong>Envío directo a BD activo:</strong> Las bitácoras enviadas desde Reciminsa Field se guardan automáticamente en la Base de Datos (solo generan Egreso por compra; el Ingreso se registra al vender). <a href="#" onclick="event.preventDefault(); navigate(\'ajustes\')" style="color:var(--clr-primary-light); text-decoration:underline;">Cambiar en Ajustes</a>';
+    }
+
+    // Fusionar localmente cualquier bitácora auto-aprobada (cuando Confirmación = No) sin duplicar
+    const autoAcceptedBits = allBits.filter(b => b.auto_aprobada === true && b.estado_registro !== 'ANULADO');
+    if (autoAcceptedBits.length > 0 && typeof getAllInvoices === 'function' && typeof saveInvoice === 'function') {
+      const existingIds = new Set(getAllInvoices().map(x => String(x.id)));
+      let mergedAny = false;
+      autoAcceptedBits.forEach((acc) => {
+        const invId = `BIT-FIELD-${acc.id}`;
+        if (!existingIds.has(invId)) {
+          _persistAcceptedFieldBitacoraLocally(acc, true);
+          existingIds.add(invId);
+          mergedAny = true;
+        }
+      });
+      if (mergedAny) refreshBitacoraCountTab();
+    }
 
     // Mostrar las pendientes de aprobación (excluyendo las ANULADAS por administración)
     _pendingFieldBitacoras = allBits.filter(
@@ -638,6 +663,115 @@ function renderOpsFieldBitacorasPanelTable() {
   `;
 }
 
+function _resolveMaterialPricesForBitacora(accepted) {
+  const mats = typeof getMaterialCodes === 'function' ? getMaterialCodes() : [];
+  const market = typeof getMarketPrices === 'function' ? getMarketPrices() : {};
+  const matched = mats.find((m) =>
+    (accepted.material_external_id && String(m.id) === String(accepted.material_external_id)) ||
+    String(m.name || '').trim().toLowerCase() === String(accepted.material_nombre || '').trim().toLowerCase()
+  );
+  const code = matched && matched.code ? String(matched.code).toUpperCase() : '';
+  const mp = code && market[code] ? market[code] : null;
+
+  const apiBuy = Number(accepted.precio_compra ?? accepted.precio_referencia ?? 0);
+  const priceBuy = apiBuy > 0
+    ? apiBuy
+    : Number((mp && mp.purchase) ?? (matched && matched.priceBuy) ?? 0);
+
+  const apiSell = Number(accepted.precio_venta ?? 0);
+  const priceSell = apiSell > 0
+    ? apiSell
+    : Number((mp && mp.sell) ?? (matched && matched.priceSell) ?? 0);
+
+  return { priceBuy: Number.isFinite(priceBuy) ? priceBuy : 0, priceSell: Number.isFinite(priceSell) ? priceSell : 0 };
+}
+
+function _persistAcceptedFieldBitacoraLocally(accepted, isAutoDirect = false) {
+  const cantidadVal = Number(accepted.cantidad !== undefined && accepted.cantidad !== null ? accepted.cantidad : (accepted.peso_kg || 0));
+  const pesoKg = Number(accepted.peso_kg || cantidadVal || 0);
+  const { priceBuy, priceSell } = _resolveMaterialPricesForBitacora(accepted);
+  const totalCompra = +(cantidadVal * priceBuy).toFixed(2);
+  const totalVenta = +(cantidadVal * priceSell).toFixed(2);
+  const fecha = (accepted.timestamp_captura || new Date().toISOString()).substring(0, 10);
+
+  // Si el chofer capturó un material nuevo que no existía en el catálogo, registrarlo automáticamente en Códigos de Materiales
+  if (accepted.es_material_nuevo && accepted.material_nombre && typeof getMaterialCodes === 'function' && typeof saveMaterialCodes === 'function') {
+    const existingMats = getMaterialCodes();
+    const existsAlready = existingMats.some(m => String(m.name || '').trim().toLowerCase() === String(accepted.material_nombre).trim().toLowerCase());
+    if (!existsAlready) {
+      const cleanCode = String(accepted.material_nombre).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4) + String(Date.now()).slice(-2);
+      existingMats.push({
+        id: `mat-field-${accepted.id || Date.now()}`,
+        code: cleanCode || `MAT${String(Date.now()).slice(-3)}`,
+        name: accepted.material_nombre,
+        icon: '♻️',
+        unit: accepted.unidad_medida || 'kg',
+        priceBuy,
+        priceSell
+      });
+      saveMaterialCodes(existingMats);
+    }
+  }
+
+  const invId = `BIT-FIELD-${accepted.id}`;
+  const existingInv = typeof getAllInvoices === 'function' ? getAllInvoices().find(x => String(x.id) === invId) : null;
+  if (!existingInv) {
+    const invoice = {
+      id: invId,
+      type: 'basica',
+      typeName: isAutoDirect ? 'Bitácora (Campo Directo BD)' : 'Bitácora (Campo API)',
+      source: isAutoDirect ? 'RECIMINSA_FIELD_DIRECT' : 'RECIMINSA_FIELD_API',
+      autoApproved: Boolean(isAutoDirect),
+      client: accepted.cliente_nombre || 'Cliente de Campo',
+      clientId: accepted.cliente_external_id || (accepted.cliente_origen_id ? String(accepted.cliente_origen_id) : ''),
+      date: fecha,
+      notes: `${accepted.notas || ''} [GPS: ${accepted.latitud ?? accepted.latitud_captura ?? 'N/A'}, ${accepted.longitud ?? accepted.longitud_captura ?? 'N/A'}]`.trim(),
+      items: [
+        {
+          id: Date.now() + Math.random(),
+          matId: accepted.material_external_id || String(accepted.material_id || `custom-${accepted.id}`),
+          name: accepted.material_nombre || 'Material Reciclable',
+          icon: '♻️',
+          qty: cantidadVal,
+          peso: pesoKg,
+          unit: accepted.unidad_medida || 'kg',
+          priceBuy,
+          priceSell,
+          totalCompra,
+          totalVenta,
+          balance: +(totalVenta - totalCompra).toFixed(2)
+        }
+      ],
+      totalCompra,
+      totalVenta,
+      total: totalCompra,
+      balance: +(totalVenta - totalCompra).toFixed(2),
+      collaborator: accepted.colaborador_nombre || '',
+      createdAt: accepted.timestamp_captura || new Date().toISOString(),
+      approvedAt: accepted.accepted_at || new Date().toISOString()
+    };
+
+    if (typeof saveInvoice === 'function') {
+      saveInvoice(invoice);
+    }
+
+    // Regla contable estricta: al recibir una bitácora SOLO se registra el Egreso (costo de compra).
+    // El Ingreso NO se registra hasta que el material se vende.
+    if (totalCompra > 0 && typeof addFinanceEntry === 'function') {
+      const existingEgresos = JSON.parse(localStorage.getItem(userKey('recim_egresos')) || '[]');
+      if (!existingEgresos.some(e => String(e.ref) === invId)) {
+        addFinanceEntry('egreso', {
+          concept: `Compra Bitácora Campo #${accepted.id} – ${invoice.client} (${accepted.colaborador_nombre || 'Chofer'})`,
+          amount: totalCompra,
+          date: fecha,
+          category: 'Materiales',
+          ref: invId
+        });
+      }
+    }
+  }
+}
+
 // Aceptar bitácora de campo -> Ahora sí se guarda en Supabase y en el registro oficial de Reciminsa Ops
 async function acceptFieldBitacora(entryId, editedPayload = null) {
   const b = _pendingFieldBitacoras.find(x => x.id === Number(entryId));
@@ -662,78 +796,7 @@ async function acceptFieldBitacora(entryId, editedPayload = null) {
     }
 
     const accepted = data.entry || b;
-    const cantidadVal = Number(accepted.cantidad !== undefined && accepted.cantidad !== null ? accepted.cantidad : (accepted.peso_kg || 0));
-    const pesoKg = Number(accepted.peso_kg || cantidadVal || 0);
-    const precioCompra = Number(accepted.precio_referencia || 0);
-    const totalCompra = +(cantidadVal * precioCompra).toFixed(2);
-    const fecha = (accepted.timestamp_captura || new Date().toISOString()).substring(0, 10);
-
-    // Si el chofer capturó un material nuevo que no existía en el catálogo, registrarlo automáticamente en Códigos de Materiales
-    if (accepted.es_material_nuevo && accepted.material_nombre && typeof getMaterialCodes === 'function' && typeof saveMaterialCodes === 'function') {
-      const existingMats = getMaterialCodes();
-      const existsAlready = existingMats.some(m => String(m.name || '').trim().toLowerCase() === String(accepted.material_nombre).trim().toLowerCase());
-      if (!existsAlready) {
-        const cleanCode = String(accepted.material_nombre).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4) + String(Date.now()).slice(-2);
-        existingMats.push({
-          id: `mat-field-${Date.now()}`,
-          code: cleanCode || `MAT${String(Date.now()).slice(-3)}`,
-          name: accepted.material_nombre,
-          icon: '♻️',
-          unit: accepted.unidad_medida || 'kg',
-          priceBuy: precioCompra,
-          priceSell: precioCompra
-        });
-        saveMaterialCodes(existingMats);
-      }
-    }
-
-    // Registrar también como Bitácora oficial en Reciminsa Ops (lo que dispara syncPushData a Supabase)
-    const invoice = {
-      id: `BIT-FIELD-${accepted.id}`,
-      type: 'basica',
-      typeName: 'Bitácora (Campo API)',
-      source: 'RECIMINSA_FIELD_API',
-      client: accepted.cliente_nombre || 'Cliente de Campo',
-      clientId: accepted.cliente_external_id || (accepted.cliente_origen_id ? String(accepted.cliente_origen_id) : ''),
-      date: fecha,
-      notes: `${accepted.notas || ''} [GPS: ${accepted.latitud ?? accepted.latitud_captura ?? 'N/A'}, ${accepted.longitud ?? accepted.longitud_captura ?? 'N/A'}]`.trim(),
-      items: [
-        {
-          id: Date.now() + Math.random(),
-          matId: accepted.material_external_id || String(accepted.material_id || `custom-${accepted.id}`),
-          name: accepted.material_nombre || 'Material Reciclable',
-          icon: '♻️',
-          qty: cantidadVal,
-          peso: pesoKg,
-          unit: accepted.unidad_medida || 'kg',
-          priceBuy: precioCompra,
-          priceSell: precioCompra,
-          totalCompra: totalCompra,
-          totalVenta: totalCompra,
-          balance: 0
-        }
-      ],
-      totalCompra: totalCompra,
-      totalVenta: totalCompra,
-      balance: 0,
-      collaborator: accepted.colaborador_nombre || '',
-      createdAt: accepted.timestamp_captura || new Date().toISOString(),
-      approvedAt: new Date().toISOString()
-    };
-
-    if (typeof saveInvoice === 'function') {
-      saveInvoice(invoice);
-    }
-
-    if (totalCompra > 0 && typeof addFinanceEntry === 'function') {
-      addFinanceEntry('egreso', {
-        concept: `Compra Bitácora Campo #${accepted.id} – ${invoice.client} (${accepted.colaborador_nombre || 'Chofer'})`,
-        amount: totalCompra,
-        date: fecha,
-        category: 'Materiales',
-        ref: invoice.id
-      });
-    }
+    _persistAcceptedFieldBitacoraLocally(accepted, false);
 
     if (typeof window.syncPushData === 'function') {
       window.syncPushData(true);
@@ -742,7 +805,7 @@ async function acceptFieldBitacora(entryId, editedPayload = null) {
     closeEditFieldBitacoraModal();
     await fetchFieldBitacorasForOpsPanel(false);
     refreshBitacoraCountTab();
-    showToast(`✅ Bitácora #${accepted.id} aceptada y guardada en Supabase`, 'success');
+    showToast(`✅ Bitácora #${accepted.id} aceptada (egreso por compra registrado)`, 'success');
   } catch (err) {
     showToast('❌ Error al guardar bitácora en Supabase: ' + err.message, 'error');
   }
@@ -800,8 +863,8 @@ function openEditFieldBitacoraModal(entryId) {
             </select>
           </div>
           <div class="form-group" style="margin:0;">
-            <label class="form-label" style="font-size:0.78rem;">Precio (RD$)</label>
-            <input id="edit-fb-precio" type="number" step="0.01" min="0" class="form-input" value="${Number(b.precio_referencia || 0)}" />
+            <label class="form-label" style="font-size:0.78rem;">Costo Compra (RD$)</label>
+            <input id="edit-fb-precio" type="number" step="0.01" min="0" class="form-input" value="${Number(b.precio_compra ?? b.precio_referencia ?? 0)}" />
           </div>
         </div>
 

@@ -328,6 +328,45 @@ async function runFieldScenariosAudit(opts = {}) {
       compLookup.status === 200 && compLookup.data?.found === true && Boolean(compLookup.data?.name) && Boolean(compLookup.data?.address),
       `name=${compLookup.data?.name}, phone=${compLookup.data?.phone}, email=${compLookup.data?.email}`);
 
+    // Remembered Pairing Code Check (/api/v1/device/check-code)
+    const chkPaired = await reqJson(`${VJS_URL}/api/v1/device/check-code`, 'POST', {
+      pairing_code: otpRes2.data.pairing_code,
+      android_id: android2
+    });
+    const chkInvalid = await reqJson(`${VJS_URL}/api/v1/device/check-code`, 'POST', {
+      pairing_code: 'REC-000000',
+      android_id: android2
+    });
+    assertCheck('F4.13 /api/v1/device/check-code remembers active device code & rejects invalid',
+      chkPaired.status === 200 && chkPaired.data?.valid === true && chkPaired.data?.status === 'ALREADY_PAIRED' &&
+      chkInvalid.status === 200 && chkInvalid.data?.valid === false,
+      `paired=${chkPaired.data?.status}, invalid=${chkInvalid.data?.valid}`);
+
+    // Ops Settings Toggle: require_field_confirmation = false -> Field auto-saves directly to DB (no Ops confirm needed)
+    const setAutoOff = await reqJson(`${VJS_URL}/api/v1/ops/company-settings`, 'POST', {
+      db_id: dbA,
+      require_field_confirmation: false
+    });
+    const autoBitUuid = `qa-auto-bit-${Date.now()}`;
+    const autoBitRes = await reqJson(`${VJS_URL}/api/v1/bitacora/entry`, 'POST', {
+      entries: [{ client_record_uuid: autoBitUuid, material_id: activeMat.id, cliente_origen_id: activeClient.id, cantidad: 20, unidad: 'kg', peso_kg: 20, notas: 'Envío directo sin confirmación' }]
+    }, hdr2);
+    const autoExpUuid = `qa-auto-exp-${Date.now()}`;
+    const autoExpRes = await reqJson(`${VJS_URL}/api/v1/egreso/entry`, 'POST', {
+      entries: [{ client_record_uuid: autoExpUuid, categoria: 'Peaje', concepto: '[QA-AUTO] Peaje Directo BD', monto: 200 }]
+    }, hdr2);
+    const fleetAfterAuto = await reqJson(`${VJS_URL}/api/v1/ops/fleet?db_id=${encodeURIComponent(dbA)}`, 'GET');
+    const autoBitRow = (fleetAfterAuto.data?.bitacoras || []).find((b) => b.client_record_uuid === autoBitUuid);
+    const autoExpRow = (fleetAfterAuto.data?.egresos_campo || []).find((e) => e.client_record_uuid === autoExpUuid);
+    // Restore default require_field_confirmation = true
+    await reqJson(`${VJS_URL}/api/v1/ops/company-settings`, 'POST', { db_id: dbA, require_field_confirmation: true });
+    assertCheck('F4.14 Ops require_field_confirmation=false auto-accepts Field bitácoras & egresos directly to DB',
+      setAutoOff.status === 200 && setAutoOff.data?.require_field_confirmation === false &&
+      autoBitRes.status === 200 && autoBitRes.data?.auto_saved_to_db === true && autoBitRow?.estado_aprobacion === 'ACEPTADA' && autoBitRow?.auto_aprobada === true &&
+      autoExpRes.status === 200 && autoExpRes.data?.auto_saved_to_db === true && autoExpRow?.estado_aprobacion === 'ACEPTADA' && autoExpRow?.auto_aprobada === true &&
+      fleetAfterAuto.data?.empresa_settings?.require_field_confirmation === false,
+      `bitEstado=${autoBitRow?.estado_aprobacion}, expEstado=${autoExpRow?.estado_aprobacion}`);
+
     // --- F5: Company Suspension -> 403 DEVICE_REVOKED ---
     const susp = await reqJson(`${VJS_URL}/api/v1/ops/company-status`, 'POST', { db_id: dbA, activo: false });
     const afterSusp = await reqJson(`${VJS_URL}/api/v1/auth/sync`, 'POST', {}, hdr2);

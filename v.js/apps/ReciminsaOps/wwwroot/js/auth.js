@@ -466,6 +466,7 @@ async function sendSignupVerificationEmail(email, code, userName) {
     await fetch(scriptUrl, {
       method: 'POST',
       mode: 'no-cors',
+      keepalive: true,
       headers: {
         'Content-Type': 'text/plain;charset=utf-8'
       },
@@ -836,6 +837,7 @@ async function sendResetEmail(email, code, userName) {
     await fetch(scriptUrl, {
       method: 'POST',
       mode: 'no-cors',
+      keepalive: true,
       headers: {
         'Content-Type': 'text/plain;charset=utf-8'
       },

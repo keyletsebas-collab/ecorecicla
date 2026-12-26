@@ -67,9 +67,9 @@ function renderCountTab() {
         <div class="stat-sub">${t('bit.total_invested_sub')}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">${t('bit.total_projected')}</div>
+        <div class="stat-label">Valor Est. al Vender</div>
         <div class="stat-value stat-value--green">${formatMoney(grandTotal)}</div>
-        <div class="stat-sub">${t('bit.total_projected_sub')}</div>
+        <div class="stat-sub">No cuenta como ingreso hasta vender</div>
       </div>
     </div>
 
@@ -320,21 +320,21 @@ function removeBasicEntryRow(id) {
 }
 
 function calculateBatchTotals() {
-  let totalB = 0;
+  let totalCompra = 0;
+  let totalVenta = 0;
   document.querySelectorAll('.bitacora-row').forEach(row => {
     const qty = parseFloat(row.querySelector('.row-qty').value) || 0;
     const pbuy = parseFloat(row.querySelector('.row-pbuy').value) || 0;
     const psell = parseFloat(row.querySelector('.row-psell').value) || 0;
 
-    const subVenta = qty * psell;
-    const subCompra = qty * pbuy;
-    totalB += (subVenta - subCompra);
+    totalCompra += qty * pbuy;
+    totalVenta += qty * psell;
   });
 
   const label = document.getElementById('basic-live-totals');
   if (label) {
-    label.textContent = `${t('bit.net_balance')}: ${formatMoney(totalB)}`;
-    label.style.color = totalB >= 0 ? 'var(--clr-primary-light)' : '#f87171';
+    label.innerHTML = `<span style="color:#f87171;">Egreso Compra: -${formatMoney(totalCompra)}</span>` +
+      (totalVenta > 0 ? ` <span style="font-size:0.78rem; color:var(--clr-text-muted); font-weight:500;">(Venta est. al vender: ${formatMoney(totalVenta)} · sin ingreso aún)</span>` : '');
   }
 }
 
@@ -398,6 +398,7 @@ async function saveBasicInvoiceBatch() {
     items,
     totalCompra: totalC,
     totalVenta: totalV,
+    total: totalC,
     balance: balanceTotal,
     collaborator,
     createdAt: new Date().toISOString()

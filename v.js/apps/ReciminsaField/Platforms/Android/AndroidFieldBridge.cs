@@ -56,14 +56,13 @@ public class AndroidFieldBridge : Java.Lang.Object
     [Java.Interop.Export("saveSecureCredentials")]
     public void SaveSecureCredentials(string jsonPayload)
     {
+        var safePayload = jsonPayload ?? string.Empty;
+        try { Preferences.Default.Set(SecureKeyName, safePayload); } catch { }
         try
         {
-            SecureStorage.Default.SetAsync(SecureKeyName, jsonPayload ?? string.Empty).GetAwaiter().GetResult();
+            SecureStorage.Default.SetAsync(SecureKeyName, safePayload).GetAwaiter().GetResult();
         }
-        catch
-        {
-            Preferences.Default.Set(SecureKeyName, jsonPayload ?? string.Empty);
-        }
+        catch { }
     }
 
     [JavascriptInterface]
@@ -76,7 +75,13 @@ public class AndroidFieldBridge : Java.Lang.Object
             if (!string.IsNullOrEmpty(val)) return val;
         }
         catch { }
-        return Preferences.Default.Get(SecureKeyName, string.Empty);
+        try
+        {
+            var prefVal = Preferences.Default.Get(SecureKeyName, string.Empty);
+            if (!string.IsNullOrEmpty(prefVal)) return prefVal;
+        }
+        catch { }
+        return string.Empty;
     }
 
     [JavascriptInterface]

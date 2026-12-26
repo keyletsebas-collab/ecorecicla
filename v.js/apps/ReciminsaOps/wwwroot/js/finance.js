@@ -326,9 +326,40 @@ async function fetchFieldEgresosForOpsPanel(showToastFeedback = false) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     const all = Array.isArray(data.egresos_campo) ? data.egresos_campo : [];
+    const reqConfirm = data.empresa_settings ? data.empresa_settings.require_field_confirmation !== false : true;
+
+    // Fusionar localmente egresos auto-aprobados (Confirmación = No) sin duplicar
+    const autoExps = all.filter(e => e.auto_aprobada === true && e.estado_registro !== 'ANULADO');
+    if (autoExps.length > 0) {
+      const currentLocal = JSON.parse(localStorage.getItem(userKey('recim_egresos')) || '[]');
+      const existingRefs = new Set(currentLocal.map(x => String(x.ref || x.id || '')));
+      let added = false;
+      autoExps.forEach((item) => {
+        const refId = `EGR-FIELD-${item.id}`;
+        if (!existingRefs.has(refId)) {
+          addFinanceEntry('egreso', {
+            concept: `${item.concepto} (${item.colaborador_nombre || 'Chofer'})`,
+            amount: Number(item.monto) || 0,
+            date: item.fecha || new Date().toISOString().split('T')[0],
+            category: item.categoria || 'Transporte',
+            notes: `${item.notas || ''} [Campo Directo BD · ${item.metodo_pago || 'Efectivo'}]`.trim(),
+            ref: refId
+          });
+          existingRefs.add(refId);
+          added = true;
+        }
+      });
+      if (added) {
+        navigate('egresos');
+        return;
+      }
+    }
+
     _pendingFieldEgresos = all.filter(e => e.estado_aprobacion !== 'ACEPTADA' && e.estado_registro !== 'ANULADO');
     if (badge) {
-      badge.textContent = `${_pendingFieldEgresos.length} pendiente${_pendingFieldEgresos.length === 1 ? '' : 's'}`;
+      badge.textContent = reqConfirm
+        ? `${_pendingFieldEgresos.length} pendiente${_pendingFieldEgresos.length === 1 ? '' : 's'}`
+        : `⚡ Directo a BD (${_pendingFieldEgresos.length} pend.)`;
       badge.style.background = _pendingFieldEgresos.length > 0 ? '#f59e0b' : 'rgba(16,185,129,0.2)';
       badge.style.color = _pendingFieldEgresos.length > 0 ? '#0a0f1d' : '#10b981';
     }

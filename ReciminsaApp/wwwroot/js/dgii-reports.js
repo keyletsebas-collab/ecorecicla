@@ -557,9 +557,13 @@ function getDgii607Records() {
 
   const includedDocIds = new Set();
 
-  // 1. Facturas de venta y Bitácoras con monto de venta proyectada/facturada
-  const listInvoices = invoices.filter(inv => _matchesDgiiPeriod(inv)).map(inv => {
+  // 1. Facturas de venta reales (las bitácoras de recogida son compras/egresos y NO ventas hasta facturarse)
+  const listInvoices = invoices.filter(inv => {
     const isBitacora = inv.type === 'basica' || String(inv.id || '').startsWith('BIT-');
+    if (isBitacora) return false;
+    return _matchesDgiiPeriod(inv);
+  }).map(inv => {
+    const isBitacora = false;
     if (inv.id) includedDocIds.add(String(inv.id));
 
     const clientName = inv.company || inv.client || 'Cliente Contado';

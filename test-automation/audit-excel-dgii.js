@@ -105,6 +105,18 @@ function auditDownloads(opts = {}) {
         }
       }
 
+      // Check Flujo_Caja never logs a Bitácora as income (bitácoras are purchase cost / egreso only until sold)
+      let bitacoraLoggedAsIncome = false;
+      if (sname === 'Flujo_Caja' && rows.length > 1) {
+        for (let r = 1; r < rows.length; r++) {
+          const row = rows[r] || [];
+          const joined = row.map((v) => String(v || '')).join(' | ');
+          if (/Bitácora Venta:/i.test(joined)) {
+            bitacoraLoggedAsIncome = true;
+          }
+        }
+      }
+
       sheetReports.push({
         sname,
         rows: rows.length,
@@ -114,13 +126,15 @@ function auditDownloads(opts = {}) {
         badCellsCount: badCells.length,
         literalUsuarioData,
         subSuffixLeak,
-        negativeInvoiceProfit
+        negativeInvoiceProfit,
+        bitacoraLoggedAsIncome
       });
 
       if (badCells.length) issues.push(`XLSX ${fname} [${sname}]: bad cells ${badCells.slice(0, 5).join(', ')}`);
       if (literalUsuarioData) issues.push(`XLSX ${fname} [${sname}]: literal fallback "Usuario" in data cell`);
       if (subSuffixLeak) issues.push(`XLSX ${fname} [${sname}]: "| SUB:" metadata suffix leaked into Excel cell`);
       if (negativeInvoiceProfit) issues.push(`XLSX ${fname} [${sname}]: Factura (empresa/local) has Precio Compra > 0 & Precio Venta = 0 (inverted profit)`);
+      if (bitacoraLoggedAsIncome) issues.push(`XLSX ${fname} [${sname}]: Bitácora logged as income ("Bitácora Venta:") before being sold`);
       if (!hasCols && /dgii/i.test(fname)) issues.push(`XLSX ${fname} [${sname}]: DGII Excel missing !cols column widths`);
     }
 
