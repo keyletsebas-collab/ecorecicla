@@ -328,7 +328,9 @@ async function navigateModule(page, pageName, opts = {}) {
 
   await page.waitForTimeout(opts.waitMs || 450);
 
-  const realContainerId = pageName === 'empresas' ? 'page-facturas' : `page-${pageName}`;
+  const realContainerId = pageName === 'empresas'
+    ? (await page.evaluate(() => (document.getElementById('page-empresas') ? 'page-empresas' : 'page-facturas')))
+    : `page-${pageName}`;
   const isHidden = await page.locator(`#${realContainerId}`).evaluate(el => el.classList.contains('hidden')).catch(() => true);
   assert.strictEqual(isHidden, false, `Module container #${realContainerId} remained hidden after navigating to ${pageName}`);
 

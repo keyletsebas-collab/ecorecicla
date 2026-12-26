@@ -2345,12 +2345,29 @@ async function autoFillSettingsCompanyDGII() {
   const data = await fetchDGIIData(val);
   if (data) {
     const nameEl = document.getElementById('set-company-name');
-    if (nameEl) {
+    if (nameEl && data.name) {
       nameEl.value = data.name;
       saveCompanyNameSetting(data.name);
     }
-    rncEl.value = val;
-    saveCompanyRNCSetting(val);
+    const cleanRnc = data.rnc || val;
+    rncEl.value = cleanRnc;
+    saveCompanyRNCSetting(cleanRnc);
+
+    const phoneEl = document.getElementById('set-company-phone');
+    if (phoneEl && data.phone && !phoneEl.value.trim()) {
+      phoneEl.value = data.phone;
+      saveSetting('companyPhone', data.phone);
+    }
+    const emailEl = document.getElementById('set-company-email');
+    if (emailEl && data.email && !emailEl.value.trim()) {
+      emailEl.value = data.email;
+      saveSetting('companyEmail', data.email);
+    }
+    const addrEl = document.getElementById('set-company-address');
+    if (addrEl && data.address && !addrEl.value.trim()) {
+      addrEl.value = data.address;
+      saveSetting('companyAddress', data.address);
+    }
   }
 }
 

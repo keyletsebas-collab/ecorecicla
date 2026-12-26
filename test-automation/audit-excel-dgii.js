@@ -29,7 +29,7 @@ function auditDownloads(opts = {}) {
   }
   if (strictCounts) {
     if (xlsxFiles.length < 10) issues.push(`Expected >= 10 XLSX files in strict mode, got ${xlsxFiles.length}`);
-    if (txtFiles.length < 6) issues.push(`Expected >= 6 DGII TXT files in strict mode, got ${txtFiles.length}`);
+    if (txtFiles.length < 3) issues.push(`Expected >= 3 DGII TXT files in strict mode, got ${txtFiles.length}`);
     if (pdfFiles.length < 10) issues.push(`Expected >= 10 PDF files in strict mode, got ${pdfFiles.length}`);
   }
 

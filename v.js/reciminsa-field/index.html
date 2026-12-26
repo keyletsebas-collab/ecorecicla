@@ -89,7 +89,7 @@
     </section>
 
     <!-- ==================================================================
-         PANTALLA 2: OPERACIÓN DE CAMPO (TELEMETRÍA 10S + BITÁCORA INSERT-ONLY)
+         PANTALLA 2: OPERACIÓN DE CAMPO (TELEMETRÍA + BITÁCORA + EGRESOS + PUNTOS)
          ================================================================== -->
     <section id="screen-operation" class="hidden">
       <!-- Barra de Identidad Reactiva + Estado GPS (10s / 0.1 Hz) -->
@@ -101,12 +101,18 @@
         </div>
         <div style="text-align:right;">
           <div style="color:var(--text-muted); font-size:0.7rem;">TELEMETRÍA GPS (0.1 Hz / 10s)</div>
-          <div id="op-gps-status" style="font-weight:700; color:var(--primary);">🛰️ Ruta Activa (10s / 0.1 Hz)</div>
-          <div id="op-gps-coords" style="font-family:monospace; font-size:0.7rem; color:var(--text-secondary);">Esperando GPS...</div>
+          <div id="op-gps-status" style="font-weight:700; color:var(--amber);">📡 Buscando señal GPS...</div>
+          <div id="op-gps-coords" style="font-family:monospace; font-size:0.7rem; color:var(--text-secondary);">Esperando GPS real...</div>
         </div>
       </div>
 
-      <!-- Control de Jornada Laboral (en_turno: Iniciar / Finalizar Jornada -> /telemetry/shift-end) -->
+      <!-- Alerta de Punto de Recolección Programado / Notificación -->
+      <div id="field-due-alert-banner" class="field-alert-banner hidden">
+        <div id="field-due-alert-text" style="flex:1; line-height:1.4;"></div>
+        <button type="button" class="btn-field-secondary" style="padding:4px 8px; font-size:0.72rem;" onclick="dismissFieldAlertBanner()">✕</button>
+      </div>
+
+      <!-- Control de Jornada Laboral -->
       <div class="field-card" style="padding:12px 14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
         <div style="font-size:0.76rem;">
           <strong id="op-shift-title">🟢 Reciminsa Ruta Activa - Enviando ubicación</strong>
@@ -117,7 +123,7 @@
             ⏸️ Finalizar Jornada
           </button>
           <button type="button" class="btn-field-secondary" onclick="syncFieldCatalogs(true)">
-            🔄 Sincronizar Catálogos
+            🔄 Sincronizar
           </button>
           <button type="button" class="btn-field-secondary" onclick="forceTelemetryPing()">
             📡 Ping GPS
@@ -125,12 +131,30 @@
         </div>
       </div>
 
-      <!-- Formulario de Captura de Bitácora de Recogida (Estricto Modo INSERT-Only) -->
-      <div class="field-card">
+      <!-- Pestañas Operativas: Bitácora | Egresos | Puntos -->
+      <div class="field-tabs" role="tablist">
+        <button type="button" id="field-tab-btn-bitacora" class="field-tab-btn active" onclick="switchFieldTab('bitacora')">
+          ⚖️ Bitácora
+        </button>
+        <button type="button" id="field-tab-btn-egresos" class="field-tab-btn" onclick="switchFieldTab('egresos')">
+          💸 Egresos
+        </button>
+        <button type="button" id="field-tab-btn-puntos" class="field-tab-btn" onclick="switchFieldTab('puntos')">
+          📍 Puntos <span id="field-points-tab-badge" class="field-tab-badge hidden">0</span>
+        </button>
+      </div>
+
+      <!-- TAB 1: CAPTURA DE BITÁCORA (Unidades múltiples + Material nuevo) -->
+      <div id="field-tab-bitacora" class="field-card">
         <div class="field-card-title">⚖️ Captura de Bitácora de Recogida</div>
         <p class="field-card-sub">
-          🔒 <strong>Inmutabilidad en Campo (INSERT-Only):</strong> Cero borrado o edición en ruta. Los pesajes se envían por lotes idempotentes a <em>Reciminsa Ops</em> respetando el aislamiento multi-empresa.
+          🔒 <strong>Inmutabilidad en Campo (INSERT-Only):</strong> Registra recogidas en cualquier unidad y agrega materiales nuevos al instante si aún no están en catálogo.
         </p>
+
+        <div id="field-active-point-pill" class="hidden" style="margin-bottom:12px; padding:8px 11px; border-radius:9px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); font-size:0.78rem; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <span id="field-active-point-label">📍 Punto activo</span>
+          <button type="button" class="btn-field-secondary" style="padding:3px 8px; font-size:0.7rem;" onclick="clearActiveCollectionPoint()">✕</button>
+        </div>
 
         <form id="form-field-bitacora" onsubmit="handleFieldBitacoraSubmit(event)">
           <div class="field-group">
@@ -142,22 +166,48 @@
 
           <div class="field-group">
             <label class="field-label" for="field-material-select">Material Reciclable *</label>
-            <select id="field-material-select" class="field-select" required>
+            <select id="field-material-select" class="field-select" onchange="handleFieldMaterialSelectChange()" required>
               <option value="">-- Seleccionar Material --</option>
             </select>
           </div>
 
-          <div class="field-group">
-            <label class="field-label" for="field-peso-input">Peso Capturado (kg) *</label>
+          <div id="field-custom-material-group" class="field-group hidden">
+            <label class="field-label" for="field-custom-material-input">Nombre del Material Nuevo *</label>
             <input
-              id="field-peso-input"
-              type="number"
-              step="0.01"
-              min="0.01"
+              id="field-custom-material-input"
+              type="text"
               class="field-input"
-              placeholder="Ej: 145.50"
-              required
+              maxlength="120"
+              placeholder="Ej: Bronce mezclado, Baterías usadas, PVC blanco..."
             />
+          </div>
+
+          <div class="field-row-2">
+            <div class="field-group">
+              <label class="field-label" for="field-peso-input">Cantidad / Peso *</label>
+              <input
+                id="field-peso-input"
+                type="number"
+                step="0.01"
+                min="0.01"
+                class="field-input"
+                placeholder="Ej: 145.50"
+                required
+              />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="field-unidad-select">Unidad *</label>
+              <select id="field-unidad-select" class="field-select">
+                <option value="kg" selected>kg (Kilogramos)</option>
+                <option value="lb">lb (Libras)</option>
+                <option value="ton">ton (Toneladas)</option>
+                <option value="u">u (Unidades)</option>
+                <option value="sacos">sacos</option>
+                <option value="pacas">pacas</option>
+                <option value="m³">m³</option>
+                <option value="L">L (Litros)</option>
+              </select>
+            </div>
           </div>
 
           <div class="field-group">
@@ -171,21 +221,117 @@
           </div>
 
           <button type="submit" class="btn-field-primary">
-            📤 Registrar Pesaje y Enviar a Reciminsa Ops
+            📤 Registrar Recogida y Enviar a Reciminsa Ops
           </button>
         </form>
       </div>
 
-      <!-- Cola Local Offline-First (Sección 5.3: Lotes de hasta 50 registros) -->
+      <!-- TAB 2: EGRESOS EN RUTA (INSERT-Only + Offline-First) -->
+      <div id="field-tab-egresos" class="field-card hidden">
+        <div class="field-card-title">💸 Registrar Egreso en Ruta</div>
+        <p class="field-card-sub">
+          Registra combustible, peajes, dietas o pagos operativos en ruta. Se envían de forma segura a <strong>Egresos</strong> en <em>Reciminsa Ops</em> para aprobación.
+        </p>
+
+        <form id="form-field-egreso" onsubmit="handleFieldEgresoSubmit(event)">
+          <div class="field-group">
+            <label class="field-label" for="field-egreso-categoria">Categoría *</label>
+            <select id="field-egreso-categoria" class="field-select" required>
+              <option value="Combustible">⛽ Combustible</option>
+              <option value="Peaje">🛣️ Peaje</option>
+              <option value="Transporte">🚛 Transporte / Flete</option>
+              <option value="Dieta">🍽️ Dieta / Alimentación</option>
+              <option value="Compra Material">♻️ Compra de Material</option>
+              <option value="Mantenimiento">🔧 Mantenimiento / Goma</option>
+              <option value="Otros">📦 Otros</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="field-egreso-concepto">Concepto / Descripción *</label>
+            <input
+              id="field-egreso-concepto"
+              type="text"
+              class="field-input"
+              maxlength="180"
+              placeholder="Ej: Gasoil estación Texaco Aut. Las Américas"
+              required
+            />
+          </div>
+
+          <div class="field-row-2">
+            <div class="field-group">
+              <label class="field-label" for="field-egreso-monto">Monto (RD$) *</label>
+              <input
+                id="field-egreso-monto"
+                type="number"
+                step="0.01"
+                min="0.01"
+                class="field-input"
+                placeholder="Ej: 1500.00"
+                required
+              />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="field-egreso-metodo">Método de Pago</label>
+              <select id="field-egreso-metodo" class="field-select">
+                <option value="Efectivo" selected>💵 Efectivo</option>
+                <option value="Transferencia">🏦 Transferencia</option>
+                <option value="Tarjeta">💳 Tarjeta</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="field-egreso-notas">Notas / Comprobante (Opcional)</label>
+            <textarea
+              id="field-egreso-notas"
+              class="field-textarea"
+              rows="2"
+              placeholder="Ej: Recibo #4521 entregado en estación..."
+            ></textarea>
+          </div>
+
+          <button type="submit" class="btn-field-primary" style="background:linear-gradient(135deg,#f59e0b 0%,#d97706 100%);">
+            💸 Registrar Egreso y Enviar a Reciminsa Ops
+          </button>
+        </form>
+      </div>
+
+      <!-- TAB 3: PUNTOS DE RECOLECCIÓN ASIGNADOS + CONSULTA RNC/EMPRESA -->
+      <div id="field-tab-puntos" class="hidden">
+        <div class="field-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+            <div>
+              <div class="field-card-title" style="margin:0;">📍 Puntos de Recolección Asignados</div>
+              <div style="font-size:0.73rem; color:var(--text-muted);">Enviados desde Reciminsa Ops con alertas automáticas</div>
+            </div>
+            <button type="button" class="btn-field-secondary" onclick="syncFieldCatalogs(true)">🔄 Actualizar</button>
+          </div>
+          <div id="field-collection-points-list"></div>
+        </div>
+
+        <div class="field-card">
+          <div class="field-card-title">🔍 Consultar Empresa / RNC (DGII + Mapa RD)</div>
+          <p class="field-card-sub">Busca nombre, dirección, teléfono y correo público de una empresa en República Dominicana.</p>
+          <div style="display:flex; gap:8px;">
+            <input id="field-company-lookup-input" type="text" class="field-input" placeholder="Ej: 101010632 o nombre de empresa" style="flex:1;" />
+            <button type="button" class="btn-field-secondary" onclick="lookupCompanyInField()" style="border-color:rgba(16,185,129,0.5); color:#34d399;">🔍 Buscar</button>
+          </div>
+          <div id="field-company-lookup-result" class="hidden"></div>
+        </div>
+      </div>
+
+      <!-- Cola Local Offline-First (Bitácoras + Egresos) -->
       <div class="field-card">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
           <div style="min-width:0; flex:1 1 200px;">
-            <div class="field-card-title" style="margin:0;">📦 Cola Local Offline-First (SQLite / WorkManager)</div>
+            <div class="field-card-title" style="margin:0;">📦 Cola Local Offline-First (Bitácoras y Egresos)</div>
             <div style="font-size:0.73rem; color:var(--text-muted);">
               Despacho idempotente en lotes de hasta 50 filas (<code>NET_CAPABILITY_INTERNET</code>)
             </div>
           </div>
-          <button type="button" class="btn-field-secondary" onclick="flushOfflineBitacoraQueue(true)">
+          <button type="button" class="btn-field-secondary" onclick="flushAllOfflineQueues(true)">
             🔄 Vaciar Cola
           </button>
         </div>

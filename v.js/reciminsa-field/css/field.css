@@ -266,6 +266,96 @@ body {
   text-align: center;
 }
 
+/* Mode Tabs (Bitácora / Egresos / Puntos) */
+.field-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 14px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 5px;
+}
+
+.field-tab-btn {
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 9px 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+
+.field-tab-btn.active {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #34d399;
+}
+
+.field-tab-badge {
+  background: var(--amber);
+  color: #070b14;
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  min-width: 18px;
+  text-align: center;
+}
+
+.field-row-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.field-alert-banner {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  font-size: 0.8rem;
+  color: #fef3c7;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.field-point-card {
+  padding: 13px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  margin-bottom: 10px;
+  font-size: 0.8rem;
+}
+
+.field-point-card--done {
+  border-color: rgba(16, 185, 129, 0.35);
+  opacity: 0.78;
+}
+
+.field-lookup-result {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.09);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  font-size: 0.79rem;
+  line-height: 1.5;
+}
+
 @media (max-width: 440px) {
   .field-shell {
     padding: 12px 10px 32px;

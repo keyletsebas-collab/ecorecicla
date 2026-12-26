@@ -18,6 +18,48 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
+const { lookupCompanyFullInfo, geocodeAddressDR } = require('./company-lookup');
+
+// Coordenada sintética heredada (Liga Deportiva Las Mercedes) que el cliente antiguo enviaba antes de fijar GPS real
+function isLegacyFakeDefaultCoord(lat, lng) {
+  const la = Number(lat);
+  const ln = Number(lng);
+  if (!Number.isFinite(la) || !Number.isFinite(ln)) return false;
+  return Math.abs(la - 18.486058) < 0.00001 && Math.abs(ln - (-69.931212)) < 0.00001;
+}
+
+const ALLOWED_FIELD_UNITS = new Set(['kg', 'lb', 'ton', 'u', 'sacos', 'pacas', 'm3', 'm³', 'L', 'l']);
+
+function normalizeUnitAndWeight(item, matObj) {
+  const rawUnit = String(item.unidad || item.unidad_medida || (matObj && matObj.unidad_medida) || 'kg').trim();
+  const unit = ALLOWED_FIELD_UNITS.has(rawUnit) ? (rawUnit === 'l' ? 'L' : (rawUnit === 'm3' ? 'm³' : rawUnit)) : (rawUnit.slice(0, 16) || 'kg');
+  const rawCantidad = item.cantidad !== undefined && item.cantidad !== null && item.cantidad !== ''
+    ? Number(item.cantidad)
+    : Number(item.peso_kg);
+  const rawPesoKg = item.peso_kg !== undefined && item.peso_kg !== null && item.peso_kg !== ''
+    ? Number(item.peso_kg)
+    : NaN;
+
+  const cantidad = Number.isFinite(rawCantidad) ? rawCantidad : rawPesoKg;
+  if (!Number.isFinite(cantidad) || cantidad <= 0) {
+    return { valid: false, cantidad: 0, peso_kg: 0, unidad_medida: unit };
+  }
+
+  let pesoKg = Number.isFinite(rawPesoKg) && rawPesoKg > 0 ? rawPesoKg : cantidad;
+  if (!Number.isFinite(rawPesoKg) || rawPesoKg <= 0) {
+    const uLow = unit.toLowerCase();
+    if (uLow === 'lb') pesoKg = cantidad * 0.45359237;
+    else if (uLow === 'ton') pesoKg = cantidad * 1000;
+    else pesoKg = cantidad;
+  }
+
+  return {
+    valid: true,
+    cantidad: +cantidad.toFixed(2),
+    peso_kg: +pesoKg.toFixed(2),
+    unidad_medida: unit
+  };
+}
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const STORE_FILE = path.join(DATA_DIR, 'vjs_gateway_store.json');
@@ -90,14 +132,16 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
 
 function createEmptyStore() {
   return {
-    version: '2.0.0-v.js',
+    version: '2.1.0-v.js',
     counters: {
       colaborador: 1,
       material: 1,
       cliente: 101,
       dispositivo: 1,
       tracking: 1,
-      bitacora: 1
+      bitacora: 1,
+      punto: 1,
+      egreso: 1
     },
     empresas: [],
     colaboradores: [],
@@ -105,7 +149,9 @@ function createEmptyStore() {
     clientes: [],
     dispositivos_campo: [],
     tracking_ubicaciones: [],
-    bitacoras: []
+    bitacoras: [],
+    puntos_recoleccion: [],
+    egresos_campo: []
   };
 }
 
@@ -129,6 +175,9 @@ let _cloudLastKeepaliveMs = 0;
 
 function normalizeLoadedStore(parsed) {
   const base = createEmptyStore();
+  const rawTracks = Array.isArray(parsed && parsed.tracking_ubicaciones) ? parsed.tracking_ubicaciones : [];
+  // Purgar la antigua coordenada sintética (18.486058, -69.931212) para evitar líneas fantasma en el mapa
+  const cleanedTracks = rawTracks.filter((t) => !t || !isLegacyFakeDefaultCoord(t.latitud, t.longitud));
   return {
     ...base,
     ...(parsed && typeof parsed === 'object' ? parsed : {}),
@@ -137,10 +186,51 @@ function normalizeLoadedStore(parsed) {
     materiales: Array.isArray(parsed && parsed.materiales) ? parsed.materiales : [],
     clientes: Array.isArray(parsed && parsed.clientes) ? parsed.clientes : [],
     dispositivos_campo: Array.isArray(parsed && parsed.dispositivos_campo) ? parsed.dispositivos_campo : [],
-    tracking_ubicaciones: Array.isArray(parsed && parsed.tracking_ubicaciones) ? parsed.tracking_ubicaciones : [],
+    tracking_ubicaciones: cleanedTracks,
     bitacoras: Array.isArray(parsed && parsed.bitacoras) ? parsed.bitacoras : [],
+    puntos_recoleccion: Array.isArray(parsed && parsed.puntos_recoleccion) ? parsed.puntos_recoleccion : [],
+    egresos_campo: Array.isArray(parsed && parsed.egresos_campo) ? parsed.egresos_campo : [],
     counters: { ...base.counters, ...((parsed && parsed.counters) || {}) }
   };
+}
+
+function buildFieldCollectionPointsPayload(store, empresaId, colaboradorId) {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  return (store.puntos_recoleccion || [])
+    .filter((p) => p && p.empresa_id === empresaId && p.activo !== false)
+    .filter((p) => !p.colaborador_id || Number(p.colaborador_id) === Number(colaboradorId))
+    .map((p) => {
+      const completedToday = p.last_completed_date === todayStr;
+      const isRecurring = p.frecuencia === 'DIARIA' || p.frecuencia === 'SEMANAL';
+      const effectiveEstado = isRecurring
+        ? (completedToday ? 'COMPLETADO' : 'PENDIENTE')
+        : (p.estado || 'PENDIENTE');
+      return {
+        id: p.id,
+        nombre: p.nombre || 'Punto de Recolección',
+        cliente_id: p.cliente_id || null,
+        cliente_nombre: p.cliente_nombre || '',
+        direccion: p.direccion || '',
+        telefono: p.telefono || '',
+        correo: p.correo || '',
+        rnc: p.rnc || '',
+        latitud: p.latitud !== undefined && p.latitud !== null ? Number(p.latitud) : null,
+        longitud: p.longitud !== undefined && p.longitud !== null ? Number(p.longitud) : null,
+        colaborador_id: p.colaborador_id || null,
+        colaborador_nombre: p.colaborador_nombre || 'Todos los choferes',
+        fecha_programada: p.fecha_programada || '',
+        hora_programada: p.hora_programada || '',
+        frecuencia: p.frecuencia || 'UNICA',
+        dias_semana: Array.isArray(p.dias_semana) ? p.dias_semana : [],
+        notas: p.notas || '',
+        estado: effectiveEstado,
+        notify_ping_at: p.notify_ping_at || null,
+        notify_message: p.notify_message || '',
+        last_completed_at: p.last_completed_at || null,
+        last_completed_date: p.last_completed_date || null,
+        updated_at: p.updated_at || p.created_at
+      };
+    });
 }
 
 function isStoreEffectivelyEmpty(store) {
@@ -1057,7 +1147,7 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
 
     return sendJson(res, 200, {
       status: 'ok',
-      version: '2.0.0',
+      version: '2.1.0',
       service: 'reciminsa-ops-field-gateway-vjs',
       server_time: new Date().toISOString(),
       cloud_persistence: {
@@ -1070,6 +1160,27 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         supabase_keepalive_ok: supabaseKeepaliveOk
       }
     });
+  }
+
+  // 0.b GET /api/v1/company/lookup?q=... | ?rnc=... (DGII + OpenStreetMap RD: Nombre, Dirección, Teléfono, Correo, GPS)
+  if (method === 'GET' && pathname === '/api/v1/company/lookup') {
+    const q = String(parsedUrl.searchParams.get('rnc') || parsedUrl.searchParams.get('q') || parsedUrl.searchParams.get('buscar') || '').trim();
+    if (!q) {
+      return sendJson(res, 400, { ok: false, found: false, error: 'Parámetro rnc o q requerido' });
+    }
+    const skipEnrich = parsedUrl.searchParams.get('skip_enrich') === '1';
+    const result = await lookupCompanyFullInfo(q, { skipEnrich });
+    return sendJson(res, 200, result);
+  }
+
+  // 0.c GET /api/v1/geocode?q=... (Geocodificación rápida de direcciones/negocios en RD para Puntos de Recolección)
+  if (method === 'GET' && pathname === '/api/v1/geocode') {
+    const q = String(parsedUrl.searchParams.get('q') || '').trim();
+    if (q.length < 3) {
+      return sendJson(res, 400, { ok: false, results: [], error: 'Escribe al menos 3 caracteres para buscar dirección' });
+    }
+    const results = await geocodeAddressDR(q);
+    return sendJson(res, 200, { ok: true, results });
   }
 
   // ==========================================================================
@@ -1180,6 +1291,7 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
     await hydrateCompanyCatalogsFromSupabase(store, colab.db_id, false);
     ensureDefaultCatalogsForCompany(store, colab.db_id, colab.empresa_id);
     const { materiales, clientes } = buildFieldCatalogPayload(store, colab.empresa_id, null);
+    const puntosRecoleccion = buildFieldCollectionPointsPayload(store, colab.empresa_id, colab.id);
     saveStore(store);
 
     syncDeviceTelemetryToSupabaseTables(empresa, colab, device, null).catch(() => {});
@@ -1201,7 +1313,8 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         empresa_nombre: empresa.nombre_comercial
       },
       materiales,
-      clientes
+      clientes,
+      puntos_recoleccion: puntosRecoleccion
     });
   }
 
@@ -1236,6 +1349,7 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
     }
 
     const { materiales, clientes } = buildFieldCatalogPayload(store, empresaId, effectiveSince);
+    const puntosRecoleccion = buildFieldCollectionPointsPayload(store, empresaId, colaborador.id);
     const serverTimeIso = new Date().toISOString();
     device.last_sync_at = serverTimeIso;
     saveStore(store);
@@ -1252,7 +1366,8 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         empresa_nombre: empresa.nombre_comercial
       },
       materiales,
-      clientes
+      clientes,
+      puntos_recoleccion: puntosRecoleccion
     });
   }
 
@@ -1462,8 +1577,28 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         continue;
       }
 
-      const pesoKg = Number(item.peso_kg);
-      if (isNaN(pesoKg) || pesoKg <= 0) {
+      // Sección 5.1: Aislamiento Multi-Empresa + soporte de materiales nuevos ingresados en campo + unidades múltiples
+      const customMaterialName = String(item.material_nombre_custom || '').trim().slice(0, 120);
+      const isCustomMaterial = Boolean(
+        customMaterialName &&
+        (item.material_id === undefined || item.material_id === null || item.material_id === '' || item.material_id === '__CUSTOM__' || Number(item.material_id) === 0)
+      );
+
+      let matObj = null;
+      if (!isCustomMaterial) {
+        const matId = Number(item.material_id);
+        matObj = store.materiales.find((m) => m.id === matId && m.empresa_id === empresaId);
+        if (!matObj) {
+          rejectedEntries.push({
+            client_record_uuid: clientUuid,
+            reason: 'MATERIAL_NOT_IN_COMPANY'
+          });
+          continue;
+        }
+      }
+
+      const unitCheck = normalizeUnitAndWeight(item, matObj);
+      if (!unitCheck.valid) {
         rejectedEntries.push({
           client_record_uuid: clientUuid,
           reason: 'INVALID_WEIGHT'
@@ -1471,19 +1606,8 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         continue;
       }
 
-      // Sección 5.1: Aislamiento Multi-Empresa mediante validación de claves compuestas (id, empresa_id)
-      const matId = Number(item.material_id);
-      const matObj = store.materiales.find((m) => m.id === matId && m.empresa_id === empresaId);
-      if (!matObj) {
-        rejectedEntries.push({
-          client_record_uuid: clientUuid,
-          reason: 'MATERIAL_NOT_IN_COMPANY'
-        });
-        continue;
-      }
-
       let cliObj = null;
-      if (item.cliente_origen_id !== undefined && item.cliente_origen_id !== null && item.cliente_origen_id !== '') {
+      if (item.cliente_origen_id !== undefined && item.cliente_origen_id !== null && item.cliente_origen_id !== '' && Number(item.cliente_origen_id) > 0) {
         const cliId = Number(item.cliente_origen_id);
         cliObj = store.clientes.find((c) => c.id === cliId && c.empresa_id === empresaId);
         if (!cliObj) {
@@ -1497,18 +1621,33 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         cliObj = store.clientes.find((c) => c.empresa_id === empresaId);
       }
 
+      const customClientName = String(item.cliente_nombre_custom || '').trim().slice(0, 140);
+
       // Sección 5.3.8.b: Tolerancia a catálogos desactivados en ruta -> alerta_catalogo_inactivo = TRUE
-      const alertaCatalogoInactivo = (matObj.activo === false) || (cliObj && cliObj.activo === false);
+      const alertaCatalogoInactivo = Boolean((matObj && matObj.activo === false) || (cliObj && cliObj.activo === false));
 
-      const latCaptura = item.latitud_captura !== undefined ? Number(item.latitud_captura)
-        : (item.latitud !== undefined ? Number(item.latitud) : device.last_latitude);
-      const lngCaptura = item.longitud_captura !== undefined ? Number(item.longitud_captura)
-        : (item.longitud !== undefined ? Number(item.longitud) : device.last_longitude);
-      const precisionGps = item.precision_gps !== undefined ? Number(item.precision_gps) : (device.last_accuracy || null);
+      const latCaptura = item.latitud_captura !== undefined && item.latitud_captura !== null ? Number(item.latitud_captura)
+        : (item.latitud !== undefined && item.latitud !== null ? Number(item.latitud) : device.last_latitude);
+      const lngCaptura = item.longitud_captura !== undefined && item.longitud_captura !== null ? Number(item.longitud_captura)
+        : (item.longitud !== undefined && item.longitud !== null ? Number(item.longitud) : device.last_longitude);
+      const precisionGps = item.precision_gps !== undefined && item.precision_gps !== null ? Number(item.precision_gps) : (device.last_accuracy || null);
 
-      const refPrice = typeof matObj.precio_referencia_oficina === 'number'
+      const refPrice = matObj && typeof matObj.precio_referencia_oficina === 'number'
         ? matObj.precio_referencia_oficina
-        : (typeof matObj.precio_referencia === 'number' ? matObj.precio_referencia : 0);
+        : (matObj && typeof matObj.precio_referencia === 'number' ? matObj.precio_referencia : 0);
+
+      // Si viene asociado a un punto de recolección programado, marcarlo completado hoy
+      const puntoId = item.punto_recoleccion_id ? Number(item.punto_recoleccion_id) : null;
+      if (puntoId) {
+        const pt = (store.puntos_recoleccion || []).find((p) => p.id === puntoId && p.empresa_id === empresaId);
+        if (pt) {
+          pt.estado = 'COMPLETADO';
+          pt.last_completed_at = serverSyncIso;
+          pt.last_completed_date = serverSyncIso.slice(0, 10);
+          pt.last_completed_by = colaborador.nombre;
+          pt.updated_at = serverSyncIso;
+        }
+      }
 
       const newBitacora = {
         id: store.counters.bitacora++,
@@ -1519,22 +1658,25 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
         colaborador_external_id: colaborador.external_id,
         colaborador_nombre: colaborador.nombre,
         dispositivo_id: device.id,
-        material_id: matObj.id,
-        material_external_id: matObj.external_id || '',
-        material_nombre: matObj.nombre,
-        unidad_medida: matObj.unidad_medida || 'kg',
+        material_id: matObj ? matObj.id : null,
+        material_external_id: matObj ? (matObj.external_id || '') : '',
+        material_nombre: isCustomMaterial ? customMaterialName : matObj.nombre,
+        es_material_nuevo: isCustomMaterial,
+        unidad_medida: unitCheck.unidad_medida,
+        cantidad: unitCheck.cantidad,
         precio_referencia: refPrice,
         precio_referencia_oficina: refPrice,
         cliente_origen_id: cliObj ? cliObj.id : null,
         cliente_external_id: cliObj ? (cliObj.external_id || '') : '',
-        cliente_nombre: cliObj ? cliObj.nombre_comercial : 'Punto de Recolección General',
-        peso_kg: +pesoKg.toFixed(2),
-        latitud: !isNaN(latCaptura) ? latCaptura : null,
-        longitud: !isNaN(lngCaptura) ? lngCaptura : null,
-        latitud_captura: !isNaN(latCaptura) ? latCaptura : null,
-        longitud_captura: !isNaN(lngCaptura) ? lngCaptura : null,
-        precision_gps: !isNaN(precisionGps) ? precisionGps : null,
-        alerta_catalogo_inactivo: Boolean(alertaCatalogoInactivo),
+        cliente_nombre: customClientName || (cliObj ? cliObj.nombre_comercial : 'Punto de Recolección General'),
+        punto_recoleccion_id: puntoId || null,
+        peso_kg: unitCheck.peso_kg,
+        latitud: Number.isFinite(latCaptura) ? latCaptura : null,
+        longitud: Number.isFinite(lngCaptura) ? lngCaptura : null,
+        latitud_captura: Number.isFinite(latCaptura) ? latCaptura : null,
+        longitud_captura: Number.isFinite(lngCaptura) ? lngCaptura : null,
+        precision_gps: Number.isFinite(precisionGps) ? precisionGps : null,
+        alerta_catalogo_inactivo: alertaCatalogoInactivo,
         origen_registro: 'CAMPO',
         estado_registro: 'REGISTRADO',
         modificado_por_admin_id: null,
@@ -1560,6 +1702,120 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
       duplicates_ignored: duplicatesIgnored,
       rejected_entries: rejectedEntries,
       sincronizado_at: serverSyncIso
+    });
+  }
+
+  // 4.b POST /api/v1/egreso/entry (Egresos en Ruta INSERT-Only por Lotes hasta 50 con Idempotencia UUID)
+  if (method === 'POST' && pathname === '/api/v1/egreso/entry') {
+    const auth = authenticateFieldDevice(req, store);
+    if (!auth.ok) return sendJson(res, auth.status, auth.payload);
+
+    const { device, colaborador, empresa } = auth;
+    if (device.is_mock_location === true || body.is_mock === true) {
+      return sendJson(res, 403, {
+        code: 'MOCK_GPS_DETECTED',
+        error: 'Subida de egresos bloqueada: desactiva las ubicaciones simuladas (Mock GPS) para continuar'
+      });
+    }
+
+    const rawEntries = Array.isArray(body.entries) ? body.entries : [body];
+    if (rawEntries.length === 0) {
+      return sendJson(res, 400, { error: 'El arreglo entries está vacío' });
+    }
+    if (rawEntries.length > 50) {
+      return sendJson(res, 400, { error: 'El tamaño máximo de lote permitido es de 50 egresos por petición' });
+    }
+
+    const serverSyncIso = new Date().toISOString();
+    const syncedUuids = [];
+    const duplicatesIgnored = [];
+    const rejectedEntries = [];
+
+    for (const item of rawEntries) {
+      if (!item || typeof item !== 'object') continue;
+      const clientUuid = String(item.client_record_uuid || '').trim();
+      if (!clientUuid) {
+        rejectedEntries.push({ client_record_uuid: null, reason: 'MISSING_CLIENT_RECORD_UUID' });
+        continue;
+      }
+
+      if ((store.egresos_campo || []).some((e) => e.client_record_uuid === clientUuid)) {
+        duplicatesIgnored.push(clientUuid);
+        continue;
+      }
+
+      const monto = Number(item.monto ?? item.amount);
+      const concepto = String(item.concepto || item.concept || '').trim().slice(0, 180);
+      if (!Number.isFinite(monto) || monto <= 0 || !concepto) {
+        rejectedEntries.push({ client_record_uuid: clientUuid, reason: 'INVALID_EXPENSE' });
+        continue;
+      }
+
+      const latCap = item.latitud_captura !== undefined && item.latitud_captura !== null ? Number(item.latitud_captura) : device.last_latitude;
+      const lngCap = item.longitud_captura !== undefined && item.longitud_captura !== null ? Number(item.longitud_captura) : device.last_longitude;
+
+      store.egresos_campo.unshift({
+        id: store.counters.egreso++,
+        client_record_uuid: clientUuid,
+        empresa_id: empresa.id,
+        db_id: device.db_id,
+        colaborador_id: colaborador.id,
+        colaborador_nombre: colaborador.nombre,
+        dispositivo_id: device.id,
+        categoria: String(item.categoria || item.category || 'Transporte').trim().slice(0, 60),
+        concepto,
+        monto: +monto.toFixed(2),
+        metodo_pago: String(item.metodo_pago || 'Efectivo').trim().slice(0, 40),
+        notas: String(item.notas || item.notes || '').trim().slice(0, 300),
+        fecha: String(item.fecha || serverSyncIso.slice(0, 10)).slice(0, 10),
+        latitud_captura: Number.isFinite(latCap) ? latCap : null,
+        longitud_captura: Number.isFinite(lngCap) ? lngCap : null,
+        timestamp_captura: item.timestamp_captura || serverSyncIso,
+        sincronizado_at: serverSyncIso,
+        estado_aprobacion: 'PENDIENTE',
+        estado_registro: 'REGISTRADO',
+        motivo_ajuste: null,
+        accepted_at: null
+      });
+      syncedUuids.push(clientUuid);
+    }
+
+    saveStore(store);
+    return sendJson(res, 200, {
+      ok: true,
+      nombre_empleado: colaborador.nombre,
+      synced_uuids: syncedUuids,
+      duplicates_ignored: duplicatesIgnored,
+      rejected_entries: rejectedEntries,
+      sincronizado_at: serverSyncIso
+    });
+  }
+
+  // 4.c POST /api/v1/collection-points/complete (Field marca punto de recolección programado como completado)
+  if (method === 'POST' && pathname === '/api/v1/collection-points/complete') {
+    const auth = authenticateFieldDevice(req, store);
+    if (!auth.ok) return sendJson(res, auth.status, auth.payload);
+
+    const { colaborador, empresa } = auth;
+    const pointId = Number(body.id || body.punto_id);
+    const point = (store.puntos_recoleccion || []).find((p) => p.id === pointId && p.empresa_id === empresa.id);
+    if (!point) {
+      return sendJson(res, 404, { error: 'Punto de recolección no encontrado para esta empresa' });
+    }
+
+    const nowIso = new Date().toISOString();
+    point.estado = 'COMPLETADO';
+    point.last_completed_at = nowIso;
+    point.last_completed_date = nowIso.slice(0, 10);
+    point.last_completed_by = colaborador.nombre;
+    point.updated_at = nowIso;
+    saveStore(store);
+
+    return sendJson(res, 200, {
+      ok: true,
+      nombre_empleado: colaborador.nombre,
+      punto: point,
+      server_time: nowIso
     });
   }
 
@@ -1607,7 +1863,7 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
       );
 
       const recentTrack = store.tracking_ubicaciones
-        .filter((t) => t.dispositivo_id === d.id)
+        .filter((t) => t.dispositivo_id === d.id && !isLegacyFakeDefaultCoord(t.latitud, t.longitud))
         .slice(-50)
         .map((t) => ({
           latitud: t.latitud,
@@ -1691,13 +1947,160 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
     const companyBitacoras = store.bitacoras.filter(
       (b) => dbId === 'default' ? true : b.db_id === dbId
     );
+    const companyPoints = (store.puntos_recoleccion || []).filter(
+      (p) => (dbId === 'default' ? true : p.db_id === dbId) && p.activo !== false
+    );
+    const companyEgresos = (store.egresos_campo || []).filter(
+      (e) => dbId === 'default' ? true : e.db_id === dbId
+    );
 
     return sendJson(res, 200, {
       server_time: new Date(serverNowMs).toISOString(),
       db_id: dbId,
       devices: devicesOut,
-      bitacoras: companyBitacoras
+      bitacoras: companyBitacoras,
+      puntos_recoleccion: companyPoints,
+      egresos_campo: companyEgresos
     });
+  }
+
+  // 5.b PUNTOS DE RECOLECCIÓN PROGRAMADOS (Ops -> Field + Notificaciones)
+  if (method === 'GET' && pathname === '/api/v1/ops/collection-points') {
+    const dbId = String(parsedUrl.searchParams.get('db_id') || 'default').trim();
+    const list = (store.puntos_recoleccion || []).filter(
+      (p) => (dbId === 'default' ? true : p.db_id === dbId) && p.activo !== false
+    );
+    return sendJson(res, 200, { ok: true, puntos_recoleccion: list });
+  }
+
+  if (method === 'POST' && pathname === '/api/v1/ops/collection-points') {
+    const dbId = String(body.db_id || 'default').trim();
+    const empresaId = deriveEmpresaId(dbId, body.family_id);
+    ensureEmpresaRecord(store, dbId, empresaId, body);
+
+    const nombre = String(body.nombre || '').trim().slice(0, 140);
+    if (!nombre) {
+      return sendJson(res, 400, { error: 'El nombre del punto de recolección es obligatorio' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const lat = body.latitud !== undefined && body.latitud !== null && body.latitud !== '' ? Number(body.latitud) : null;
+    const lng = body.longitud !== undefined && body.longitud !== null && body.longitud !== '' ? Number(body.longitud) : null;
+    const colabId = body.colaborador_id !== undefined && body.colaborador_id !== null && body.colaborador_id !== '' ? Number(body.colaborador_id) : null;
+    const colabObj = colabId ? (store.colaboradores || []).find((c) => c.id === colabId && c.empresa_id === empresaId) : null;
+
+    const editId = body.id ? Number(body.id) : null;
+    let point = editId ? (store.puntos_recoleccion || []).find((p) => p.id === editId && p.empresa_id === empresaId) : null;
+
+    if (point) {
+      point.nombre = nombre;
+      point.cliente_id = body.cliente_id ? Number(body.cliente_id) : point.cliente_id;
+      point.cliente_nombre = String(body.cliente_nombre || nombre).trim();
+      point.direccion = String(body.direccion || '').trim();
+      point.telefono = String(body.telefono || '').trim();
+      point.correo = String(body.correo || '').trim();
+      point.rnc = String(body.rnc || '').trim();
+      point.latitud = Number.isFinite(lat) ? lat : null;
+      point.longitud = Number.isFinite(lng) ? lng : null;
+      point.colaborador_id = colabObj ? colabObj.id : null;
+      point.colaborador_nombre = colabObj ? colabObj.nombre : String(body.colaborador_nombre || 'Todos los choferes').trim();
+      point.fecha_programada = String(body.fecha_programada || '').trim();
+      point.hora_programada = String(body.hora_programada || '').trim();
+      point.frecuencia = ['UNICA', 'DIARIA', 'SEMANAL'].includes(String(body.frecuencia || '').toUpperCase())
+        ? String(body.frecuencia).toUpperCase()
+        : 'UNICA';
+      point.dias_semana = Array.isArray(body.dias_semana) ? body.dias_semana.map(Number).filter((n) => n >= 0 && n <= 6) : [];
+      point.notas = String(body.notas || '').trim();
+      if (body.estado) point.estado = String(body.estado).toUpperCase();
+      if (body.send_notification !== false) point.notify_ping_at = nowIso;
+      point.updated_at = nowIso;
+    } else {
+      point = {
+        id: store.counters.punto++,
+        empresa_id: empresaId,
+        db_id: dbId,
+        nombre,
+        cliente_id: body.cliente_id ? Number(body.cliente_id) : null,
+        cliente_nombre: String(body.cliente_nombre || nombre).trim(),
+        direccion: String(body.direccion || '').trim(),
+        telefono: String(body.telefono || '').trim(),
+        correo: String(body.correo || '').trim(),
+        rnc: String(body.rnc || '').trim(),
+        latitud: Number.isFinite(lat) ? lat : null,
+        longitud: Number.isFinite(lng) ? lng : null,
+        colaborador_id: colabObj ? colabObj.id : null,
+        colaborador_nombre: colabObj ? colabObj.nombre : String(body.colaborador_nombre || 'Todos los choferes').trim(),
+        fecha_programada: String(body.fecha_programada || nowIso.slice(0, 10)).trim(),
+        hora_programada: String(body.hora_programada || '').trim(),
+        frecuencia: ['UNICA', 'DIARIA', 'SEMANAL'].includes(String(body.frecuencia || '').toUpperCase())
+          ? String(body.frecuencia).toUpperCase()
+          : 'UNICA',
+        dias_semana: Array.isArray(body.dias_semana) ? body.dias_semana.map(Number).filter((n) => n >= 0 && n <= 6) : [],
+        notas: String(body.notas || '').trim(),
+        estado: 'PENDIENTE',
+        activo: true,
+        notify_ping_at: body.send_notification !== false ? nowIso : null,
+        notify_message: String(body.notify_message || '').trim(),
+        last_completed_at: null,
+        last_completed_date: null,
+        last_completed_by: null,
+        created_at: nowIso,
+        updated_at: nowIso
+      };
+      store.puntos_recoleccion.unshift(point);
+    }
+
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, success: true, punto: point });
+  }
+
+  if (method === 'POST' && pathname === '/api/v1/ops/collection-points/delete') {
+    const pointId = Number(body.id);
+    const pt = (store.puntos_recoleccion || []).find((p) => p.id === pointId);
+    if (!pt) return sendJson(res, 404, { error: 'Punto de recolección no encontrado' });
+    pt.activo = false;
+    pt.updated_at = new Date().toISOString();
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, success: true, id: pointId });
+  }
+
+  if (method === 'POST' && pathname === '/api/v1/ops/collection-points/notify') {
+    const pointId = Number(body.id);
+    const pt = (store.puntos_recoleccion || []).find((p) => p.id === pointId && p.activo !== false);
+    if (!pt) return sendJson(res, 404, { error: 'Punto de recolección no encontrado' });
+    const nowIso = new Date().toISOString();
+    pt.estado = 'PENDIENTE';
+    pt.notify_ping_at = nowIso;
+    pt.notify_message = String(body.message || `Recordatorio de recogida en ${pt.nombre}`).trim();
+    pt.updated_at = nowIso;
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, success: true, punto: pt });
+  }
+
+  // 5.c ACEPTAR / ANULAR EGRESOS ENVIADOS DESDE CAMPO (Field -> Ops)
+  if (method === 'POST' && pathname === '/api/v1/ops/egreso/accept') {
+    const egresoId = Number(body.id);
+    const entry = (store.egresos_campo || []).find((e) => e.id === egresoId);
+    if (!entry) return sendJson(res, 404, { error: 'Egreso de campo no encontrado' });
+    if (entry.estado_registro === 'ANULADO') {
+      return sendJson(res, 400, { error: 'No se puede aceptar un egreso previamente ANULADO' });
+    }
+    entry.estado_aprobacion = 'ACEPTADA';
+    entry.accepted_at = new Date().toISOString();
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, success: true, entry });
+  }
+
+  if (method === 'POST' && (pathname === '/api/v1/ops/egreso/annul' || pathname === '/api/v1/ops/egreso/delete')) {
+    const egresoId = Number(body.id);
+    const entry = (store.egresos_campo || []).find((e) => e.id === egresoId);
+    if (!entry) return sendJson(res, 404, { error: 'Egreso de campo no encontrado' });
+    entry.estado_registro = 'ANULADO';
+    entry.estado_aprobacion = 'ANULADA';
+    entry.motivo_ajuste = String(body.motivo_ajuste || 'Egreso rechazado por administración en Reciminsa Ops').trim();
+    entry.annulled_at = new Date().toISOString();
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, success: true, entry });
   }
 
   // 6. POST /api/v1/ops/pairing-code (Sección 2.1.1: Vigencia estricta de 15 minutos, guarda solo SHA-256 64 hex)
@@ -1870,6 +2273,11 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
     }
     if (body.peso_kg !== undefined && Number(body.peso_kg) > 0 && +Number(body.peso_kg).toFixed(2) !== entry.peso_kg) {
       entry.peso_kg = +Number(body.peso_kg).toFixed(2);
+      entry.cantidad = body.cantidad !== undefined && Number(body.cantidad) > 0 ? +Number(body.cantidad).toFixed(2) : entry.peso_kg;
+      wasAdjusted = true;
+    }
+    if (body.unidad_medida !== undefined && String(body.unidad_medida).trim() !== entry.unidad_medida) {
+      entry.unidad_medida = String(body.unidad_medida).trim() || entry.unidad_medida || 'kg';
       wasAdjusted = true;
     }
     if (body.precio_referencia !== undefined && !isNaN(Number(body.precio_referencia))) {
@@ -1913,7 +2321,13 @@ async function handleApiV1Request(req, res, parsedUrl, body = {}) {
     if (body.colaborador_nombre !== undefined) entry.colaborador_nombre = String(body.colaborador_nombre).trim() || entry.colaborador_nombre;
     if (body.cliente_nombre !== undefined) entry.cliente_nombre = String(body.cliente_nombre).trim() || entry.cliente_nombre;
     if (body.material_nombre !== undefined) entry.material_nombre = String(body.material_nombre).trim() || entry.material_nombre;
-    if (body.peso_kg !== undefined && Number(body.peso_kg) > 0) entry.peso_kg = +Number(body.peso_kg).toFixed(2);
+    if (body.peso_kg !== undefined && Number(body.peso_kg) > 0) {
+      entry.peso_kg = +Number(body.peso_kg).toFixed(2);
+      entry.cantidad = body.cantidad !== undefined && Number(body.cantidad) > 0 ? +Number(body.cantidad).toFixed(2) : entry.peso_kg;
+    }
+    if (body.unidad_medida !== undefined && String(body.unidad_medida).trim()) {
+      entry.unidad_medida = String(body.unidad_medida).trim();
+    }
     if (body.precio_referencia !== undefined && !isNaN(Number(body.precio_referencia))) {
       entry.precio_referencia = +Number(body.precio_referencia).toFixed(2);
       entry.precio_referencia_oficina = entry.precio_referencia;

@@ -268,6 +268,66 @@ async function runFieldScenariosAudit(opts = {}) {
     }, hdr2);
     assertCheck('F4.7 Replay of annulled UUID blocked via duplicates_ignored', replayAnnulled.status === 200 && (replayAnnulled.data?.duplicates_ignored || []).includes(u2), `dups=${(replayAnnulled.data?.duplicates_ignored || []).length}`);
 
+    // --- F4.8..F4.11: New Field Features (Multi-Unit, Custom Material, Route Expenses, Collection Points & Company Lookup) ---
+    const uUnit = crypto.randomUUID();
+    const uCustom = crypto.randomUUID();
+    const multiUnitRes = await reqJson(`${VJS_URL}/api/v1/bitacora/entry`, 'POST', {
+      entries: [
+        { client_record_uuid: uUnit, material_id: activeMat.id, cliente_origen_id: activeClient.id, cantidad: 100, unidad: 'lb', notas: '[QA-AUTO] Pesaje en libras' },
+        { client_record_uuid: uCustom, material_id: '__CUSTOM__', material_nombre_custom: '[QA-AUTO] Bronce Industrial Nuevo', cliente_origen_id: activeClient.id, cantidad: 12, unidad: 'pacas', notas: '[QA-AUTO] Material no existente en catalogo' }
+      ]
+    }, hdr2);
+    const fleetAfterNew = await reqJson(`${VJS_URL}/api/v1/ops/fleet?db_id=${encodeURIComponent(dbA)}`, 'GET');
+    const bUnit = (fleetAfterNew.data?.bitacoras || []).find((b) => b.client_record_uuid === uUnit);
+    const bCustom = (fleetAfterNew.data?.bitacoras || []).find((b) => b.client_record_uuid === uCustom);
+    assertCheck('F4.8 Multi-unit (lb -> kg conversion) accepted', multiUnitRes.status === 200 && bUnit && bUnit.unidad_medida === 'lb' && bUnit.cantidad === 100 && Math.abs(bUnit.peso_kg - 45.36) < 0.05, `unit=${bUnit?.unidad_medida}, qty=${bUnit?.cantidad}, kg=${bUnit?.peso_kg}`);
+    assertCheck('F4.9 Custom material not in catalog accepted with es_material_nuevo=true', Boolean(bCustom && bCustom.es_material_nuevo === true && bCustom.unidad_medida === 'pacas' && bCustom.material_nombre.includes('Bronce Industrial')), `mat=${bCustom?.material_nombre}, unit=${bCustom?.unidad_medida}`);
+
+    // Field Route Expenses (INSERT-only + UUID idempotency + Ops Accept)
+    const expUuid = crypto.randomUUID();
+    const expRes = await reqJson(`${VJS_URL}/api/v1/egreso/entry`, 'POST', {
+      entries: [{ client_record_uuid: expUuid, categoria: 'Combustible', concepto: '[QA-AUTO] Gasoil Ruta Norte', monto: 1850.5, metodo_pago: 'Efectivo', notas: 'Recibo QA' }]
+    }, hdr2);
+    const expReplay = await reqJson(`${VJS_URL}/api/v1/egreso/entry`, 'POST', {
+      entries: [{ client_record_uuid: expUuid, categoria: 'Combustible', concepto: '[QA-AUTO] Gasoil Ruta Norte', monto: 1850.5 }]
+    }, hdr2);
+    const fleetExp = await reqJson(`${VJS_URL}/api/v1/ops/fleet?db_id=${encodeURIComponent(dbA)}`, 'GET');
+    const expRow = (fleetExp.data?.egresos_campo || []).find((e) => e.client_record_uuid === expUuid);
+    const expAcc = expRow ? await reqJson(`${VJS_URL}/api/v1/ops/egreso/accept`, 'POST', { id: expRow.id }) : { status: 0 };
+    assertCheck('F4.10 Field route expenses INSERT-only + idempotency + Ops accept',
+      expRes.status === 200 && (expRes.data?.synced_uuids || []).includes(expUuid) &&
+      (expReplay.data?.duplicates_ignored || []).includes(expUuid) &&
+      expAcc.status === 200 && expAcc.data?.entry?.estado_aprobacion === 'ACEPTADA',
+      `expId=${expRow?.id}, estado=${expAcc.data?.entry?.estado_aprobacion}`);
+
+    // Collection Points: Ops Create -> Field Sync -> Ops Notify -> Field Complete
+    const cpCreate = await reqJson(`${VJS_URL}/api/v1/ops/collection-points`, 'POST', {
+      db_id: dbA,
+      nombre: '[QA-AUTO] Centro Acopio Zona Oriental',
+      direccion: 'Av. Charles de Gaulle #45, Santo Domingo Este',
+      telefono: '8095559999',
+      correo: 'acopio@qa.do',
+      latitud: 18.512345,
+      longitud: -69.823456,
+      fecha_programada: new Date().toISOString().slice(0, 10),
+      hora_programada: '10:30',
+      frecuencia: 'DIARIA',
+      notas: 'Portón azul'
+    });
+    const syncPts = await reqJson(`${VJS_URL}/api/v1/auth/sync`, 'POST', {}, hdr2);
+    const syncedPt = (syncPts.data?.puntos_recoleccion || []).find((p) => p.id === cpCreate.data?.punto?.id);
+    const cpNotify = syncedPt ? await reqJson(`${VJS_URL}/api/v1/ops/collection-points/notify`, 'POST', { id: syncedPt.id, message: 'Pasar ahora' }) : { status: 0 };
+    const cpDone = syncedPt ? await reqJson(`${VJS_URL}/api/v1/collection-points/complete`, 'POST', { id: syncedPt.id }, hdr2) : { status: 0 };
+    assertCheck('F4.11 Collection Points Ops -> Field Sync -> Notify -> Complete',
+      cpCreate.status === 200 && Boolean(syncedPt) && cpNotify.status === 200 && cpDone.status === 200 && cpDone.data?.punto?.estado === 'COMPLETADO',
+      `ptId=${syncedPt?.id}, estado=${cpDone.data?.punto?.estado}`);
+
+    // Company Full Lookup (DGII + OSM RD)
+    const compLookup = await reqJson(`${VJS_URL}/api/v1/company/lookup?rnc=101010632`, 'GET');
+    assertCheck('F4.12 /api/v1/company/lookup enriches name, address, phone & email',
+      compLookup.status === 200 && compLookup.data?.found === true && Boolean(compLookup.data?.name) && Boolean(compLookup.data?.address),
+      `name=${compLookup.data?.name}, phone=${compLookup.data?.phone}, email=${compLookup.data?.email}`);
+
     // --- F5: Company Suspension -> 403 DEVICE_REVOKED ---
     const susp = await reqJson(`${VJS_URL}/api/v1/ops/company-status`, 'POST', { db_id: dbA, activo: false });
     const afterSusp = await reqJson(`${VJS_URL}/api/v1/auth/sync`, 'POST', {}, hdr2);

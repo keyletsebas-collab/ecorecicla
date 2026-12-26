@@ -16,10 +16,10 @@ function saveClients(clients) {
   }
 }
 
-function addClient(name, nit, address, contact, type = 'local', isRst = false, defaultNcf = '') {
+function addClient(name, nit, address, contact, type = 'local', isRst = false, defaultNcf = '', email = '') {
   const clients = getClients();
   const id = `cli-${Date.now()}`;
-  clients.push({ id, name, nit, address, contact, type, isRst, defaultNcf: defaultNcf || (type === 'empresa' ? 'B01' : '') });
+  clients.push({ id, name, nit, address, contact, email, type, isRst, defaultNcf: defaultNcf || '' });
   saveClients(clients);
   showToast(type === 'empresa' ? '✅ Empresa creada' : (t('toast.cli_add') || '✅ Cliente creado'), 'success');
   return true;
@@ -34,11 +34,11 @@ function deleteClient(id) {
   showToast(isEmp ? '🗑 Empresa eliminada' : (t('toast.cli_del') || '🗑 Cliente eliminado'), 'success');
 }
 
-function updateClient(id, name, nit, address, contact, type = 'local', isRst = false, defaultNcf = '') {
+function updateClient(id, name, nit, address, contact, type = 'local', isRst = false, defaultNcf = '', email = '') {
   const clients = getClients();
   const idx = clients.findIndex(c => c.id === id);
   if (idx === -1) return;
-  clients[idx] = { ...clients[idx], name, nit, address, contact, type, isRst, defaultNcf };
+  clients[idx] = { ...clients[idx], name, nit, address, contact, email: email !== undefined ? email : (clients[idx].email || ''), type, isRst, defaultNcf };
   saveClients(clients);
   showToast(t('toast.cli_upd') || '✅ Registro actualizado', 'success');
 }
@@ -53,8 +53,8 @@ function renderClientesPage(container) {
   container.innerHTML = `
     <div class="page-header">
       <div>
-        <h2 class="section-title">👥 Directorio de Clientes y Empresas</h2>
-        <p class="section-subtitle">Gestiona y organiza las personas y empresas registradas para facturación.</p>
+        <h2 class="section-title">👥 Directorio de Clientes y Puntos</h2>
+        <p class="section-subtitle">Gestiona y organiza las personas, empresas y puntos de recolección para bitácoras y campo.</p>
       </div>
     </div>
 
@@ -68,7 +68,7 @@ function renderClientesPage(container) {
             <label class="form-label">Tipo de Registro</label>
             <select id="cli-type" class="form-select" onchange="handleClientTypeChange(this.value)" style="background-color: var(--clr-surface-3); font-weight: 500; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; -webkit-appearance: none; appearance: none;">
               <option value="local">👤 Persona (Local)</option>
-              <option value="empresa">🏢 Empresa (Crédito Fiscal)</option>
+              <option value="empresa">🏢 Empresa / Punto Comercial</option>
             </select>
           </div>
 
@@ -88,21 +88,6 @@ function renderClientesPage(container) {
             </div>
           </div>
 
-          <!-- Secuencia NCF Asignada -->
-          <div class="form-group" style="min-width:0;width:100%;">
-            <label class="form-label">Secuencia NCF Predeterminada</label>
-            <select id="cli-default-ncf" class="form-select" style="background-color: var(--clr-surface-3); width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; -webkit-appearance: none; appearance: none;">
-              <option value="">-- Sin secuencia predeterminada --</option>
-              <option value="B01">B01 - Factura de Crédito Fiscal</option>
-              <option value="B02">B02 - Factura de Consumo</option>
-              <option value="B14">B14 - Regímenes Especiales</option>
-              <option value="B15">B15 - Comprobante Gubernamental</option>
-            </select>
-            <small style="display:block; margin-top:4px; font-size:0.75rem; color:var(--clr-text-muted);">
-              ⚡ Se seleccionará automáticamente al crearle una factura para facturar rápido.
-            </small>
-          </div>
-
           <div class="form-group" id="cli-rst-container" style="display:none; flex-direction:column; align-items:center; gap:8px; margin: 4px 0;">
             <input id="cli-rst" type="checkbox" style="width: 20px; height: 20px; cursor: pointer; accent-color: var(--clr-primary);" />
             <label for="cli-rst" style="font-size: 0.85rem; color: var(--clr-text-secondary); cursor: pointer; text-align: center; font-weight: 500;">Acogido al RST (Régimen Simplificado)</label>
@@ -110,12 +95,17 @@ function renderClientesPage(container) {
 
           <div class="form-group" style="min-width:0;width:100%;">
             <label class="form-label">${t('hist.address')}</label>
-            <input id="cli-address" type="text" class="form-input" placeholder="Dirección física o Email" />
+            <input id="cli-address" type="text" class="form-input" placeholder="Dirección física" />
           </div>
 
           <div class="form-group" style="min-width:0;width:100%;">
             <label class="form-label">${t('hist.contact')}</label>
             <input id="cli-contact" type="text" class="form-input" placeholder="Teléfono o persona de contacto" />
+          </div>
+
+          <div class="form-group" style="min-width:0;width:100%;">
+            <label class="form-label">Correo electrónico</label>
+            <input id="cli-email" type="email" class="form-input" placeholder="correo@empresa.do" />
           </div>
 
           <button class="btn-primary" onclick="handleAddClient()">
@@ -171,18 +161,18 @@ function renderClientsList(clients) {
           ${isEmp 
             ? '<span class="badge badge--blue" style="font-size: 0.65rem; padding: 2px 6px; border-radius: 4px; background:#3b82f6; color:#fff; text-transform:none;">🏢 Empresa</span>' 
             : '<span class="badge" style="font-size: 0.65rem; padding: 2px 6px; border-radius: 4px; background:#64748b; color:#fff; text-transform:none;">👤 Persona</span>'}
-          ${c.defaultNcf ? `<span class="badge" style="font-size: 0.65rem; padding: 2px 6px; border-radius: 4px; background:rgba(16,185,129,0.15); color:#10b981; border:1px solid #10b981; text-transform:none;">⚡ NCF: ${c.defaultNcf}</span>` : ''}
           ${c.isRst ? '<span class="badge badge--green" style="font-size: 0.65rem; padding: 2px 6px; border-radius: 4px; text-transform:none;">RST</span>' : ''}
         </div>
         <div style="font-size: 0.8rem; color: var(--clr-text-muted); margin-top: 4px;">
           ${c.nit ? `<span style="margin-right: 10px;"><b>RNC/Cédula:</b> ${c.nit}</span>` : ''}
-          ${c.contact ? `<span><b>Contacto:</b> ${c.contact}</span>` : ''}
+          ${c.contact ? `<span style="margin-right: 10px;"><b>Tel:</b> ${c.contact}</span>` : ''}
+          ${c.email ? `<span><b>Correo:</b> ${c.email}</span>` : ''}
         </div>
         ${c.address ? `<div style="font-size: 0.8rem; color: var(--clr-text-muted); margin-top: 2px;"><b>Dir:</b> ${c.address}</div>` : ''}
       </div>
       <div style="display:flex;gap:6px;flex-shrink:0;">
         <button class="btn-secondary" style="padding:5px 10px;font-size:0.8rem;"
-                onclick="showEditClientRow('${c.id}', '${c.name.replace(/'/g, "\\'")}', '${(c.nit || '').replace(/'/g, "\\'")}', '${(c.address || '').replace(/'/g, "\\'")}', '${(c.contact || '').replace(/'/g, "\\'")}', '${c.type || 'local'}', ${c.isRst || false}, '${c.defaultNcf || ''}')">
+                onclick="showEditClientRow('${c.id}', '${c.name.replace(/'/g, "\\'")}', '${(c.nit || '').replace(/'/g, "\\'")}', '${(c.address || '').replace(/'/g, "\\'")}', '${(c.contact || '').replace(/'/g, "\\'")}', '${c.type || 'local'}', ${c.isRst || false}, '${c.defaultNcf || ''}', '${(c.email || '').replace(/'/g, "\\'")}')">
           ✏️
         </button>
         <button class="btn-danger" style="padding:5px 10px;font-size:0.8rem;"
@@ -195,7 +185,7 @@ function renderClientsList(clients) {
 }
 
 // ---- Inline edit row ----
-function showEditClientRow(id, currentName, currentNit, currentAddress, currentContact, currentType = 'local', isRst = false, currentDefaultNcf = '') {
+function showEditClientRow(id, currentName, currentNit, currentAddress, currentContact, currentType = 'local', isRst = false, currentDefaultNcf = '', currentEmail = '') {
   const row = document.getElementById(`cli-row-${id}`);
   if (!row) return;
   const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -205,7 +195,7 @@ function showEditClientRow(id, currentName, currentNit, currentAddress, currentC
       <div class="form-group" style="margin-bottom:0; min-width:0; width:100%;">
         <select id="edit-cli-type-${id}" class="form-select" onchange="document.getElementById('edit-cli-rst-container-${id}').style.display = (this.value === 'empresa' ? 'flex' : 'none')" style="background-color: var(--clr-surface-3); font-weight: 500; width:100%; max-width:100%; min-width:0; box-sizing:border-box; -webkit-appearance:none; appearance:none;">
           <option value="local" ${currentType === 'local' ? 'selected' : ''}>👤 Persona (Local)</option>
-          <option value="empresa" ${currentType === 'empresa' ? 'selected' : ''}>🏢 Empresa (Crédito Fiscal)</option>
+          <option value="empresa" ${currentType === 'empresa' ? 'selected' : ''}>🏢 Empresa / Punto Comercial</option>
         </select>
       </div>
 
@@ -218,25 +208,15 @@ function showEditClientRow(id, currentName, currentNit, currentAddress, currentC
         <input id="edit-cli-nit-${id}" type="text" class="form-input" value="${esc(currentNit)}" placeholder="RNC / Cédula" style="flex:1 1 0%; min-width:0; width:auto;" />
         <button class="btn-secondary" onclick="autoFillEditClientDGII('${id}')" style="margin:0; padding: 0 14px; flex:0 0 auto; flex-shrink:0; min-width:44px; justify-content:center;" title="Buscar en DGII por RNC" type="button">🔍</button>
       </div>
-
-      <div class="form-group" style="margin-bottom:0; min-width:0; width:100%;">
-        <label class="form-label" style="font-size:0.78rem;">Secuencia NCF Predeterminada</label>
-        <select id="edit-cli-default-ncf-${id}" class="form-select" style="background-color: var(--clr-surface-3); font-size:0.85rem; width:100%; max-width:100%; min-width:0; box-sizing:border-box; -webkit-appearance:none; appearance:none;">
-          <option value="" ${!currentDefaultNcf ? 'selected' : ''}>-- Sin secuencia predeterminada --</option>
-          <option value="B01" ${currentDefaultNcf === 'B01' ? 'selected' : ''}>B01 - Factura de Crédito Fiscal</option>
-          <option value="B02" ${currentDefaultNcf === 'B02' ? 'selected' : ''}>B02 - Factura de Consumo</option>
-          <option value="B14" ${currentDefaultNcf === 'B14' ? 'selected' : ''}>B14 - Regímenes Especiales</option>
-          <option value="B15" ${currentDefaultNcf === 'B15' ? 'selected' : ''}>B15 - Comprobante Gubernamental</option>
-        </select>
-      </div>
       
       <div id="edit-cli-rst-container-${id}" style="display:${currentType === 'empresa' ? 'flex' : 'none'}; align-items:center; gap:8px; margin: 4px 0;">
         <input id="edit-cli-rst-${id}" type="checkbox" ${isRst ? 'checked' : ''} style="width: 20px; height: 20px; cursor: pointer; accent-color: var(--clr-primary);" />
         <label for="edit-cli-rst-${id}" style="font-size: 0.85rem; color: var(--clr-text-secondary); cursor: pointer; font-weight: 500;">Acogido al RST</label>
       </div>
       
-      <input id="edit-cli-address-${id}" type="text" class="form-input" value="${esc(currentAddress)}" placeholder="Dirección / Email" />
-      <input id="edit-cli-contact-${id}" type="text" class="form-input" value="${esc(currentContact)}" placeholder="Contacto" />
+      <input id="edit-cli-address-${id}" type="text" class="form-input" value="${esc(currentAddress)}" placeholder="Dirección física" />
+      <input id="edit-cli-contact-${id}" type="text" class="form-input" value="${esc(currentContact)}" placeholder="Teléfono / Contacto" />
+      <input id="edit-cli-email-${id}" type="email" class="form-input" value="${esc(currentEmail)}" placeholder="Correo electrónico" />
       
       <div style="display:flex;gap:6px;margin-top:4px;">
         <button class="btn-primary" style="padding:6px 14px;font-size:0.82rem;"
@@ -262,6 +242,7 @@ function saveEditClientRow(id) {
   const nit = nitEl?.value.trim() || '';
   const address = addressEl?.value.trim() || '';
   const contact = contactEl?.value.trim() || '';
+  const email = document.getElementById(`edit-cli-email-${id}`)?.value.trim() || '';
   const isRst = rstEl ? rstEl.checked : false;
   const defaultNcf = defaultNcfEl?.value || '';
 
@@ -270,7 +251,7 @@ function saveEditClientRow(id) {
   const clients = getClients();
   const idx = clients.findIndex(c => c.id === id);
   if (idx !== -1) {
-    clients[idx] = { ...clients[idx], name, nit, address, contact, type, isRst, defaultNcf };
+    clients[idx] = { ...clients[idx], name, nit, address, contact, email, type, isRst, defaultNcf };
     saveClients(clients);
     showToast(t('toast.cli_upd') || '✅ Registro actualizado', 'success');
   }
@@ -288,20 +269,22 @@ function handleAddClient() {
   const nit = document.getElementById('cli-nit').value.trim();
   const address = document.getElementById('cli-address').value.trim();
   const contact = document.getElementById('cli-contact').value.trim();
+  const email = document.getElementById('cli-email')?.value.trim() || '';
   const rstEl = document.getElementById('cli-rst');
   const isRst = rstEl ? rstEl.checked : false;
   const defaultNcf = document.getElementById('cli-default-ncf')?.value || '';
 
   if (!name) { showToast(t('err.fill_fields') || '❌ Completa los campos requeridos', 'error'); return; }
   
-  if (addClient(name, nit, address, contact, type, isRst, defaultNcf)) {
+  if (addClient(name, nit, address, contact, type, isRst, defaultNcf, email)) {
     document.getElementById('cli-name').value = '';
     document.getElementById('cli-nit').value = '';
     document.getElementById('cli-address').value = '';
     document.getElementById('cli-contact').value = '';
+    if (document.getElementById('cli-email')) document.getElementById('cli-email').value = '';
     if (rstEl) rstEl.checked = false;
     document.getElementById('cli-type').value = 'local';
-    document.getElementById('cli-default-ncf').value = '';
+    if (document.getElementById('cli-default-ncf')) document.getElementById('cli-default-ncf').value = '';
     handleClientTypeChange('local');
     refreshClientsList();
   }
@@ -356,15 +339,21 @@ function applyDGIICompanyToClientForm(data) {
   const typeEl = document.getElementById('cli-type');
   const rstEl = document.getElementById('cli-rst');
   const ncfEl = document.getElementById('cli-default-ncf');
+  const addrEl = document.getElementById('cli-address');
+  const contactEl = document.getElementById('cli-contact');
+  const emailEl = document.getElementById('cli-email');
 
   if (nameEl) nameEl.value = data.name;
   if (nitEl) nitEl.value = data.rnc;
+  if (addrEl && data.address) addrEl.value = data.address;
+  if (contactEl && data.phone) contactEl.value = data.phone;
+  if (emailEl && data.email) emailEl.value = data.email;
   if (typeEl) {
     typeEl.value = 'empresa';
     handleClientTypeChange('empresa');
   }
   if (rstEl) rstEl.checked = !!data.isRST;
-  if (ncfEl) ncfEl.value = 'B01'; // Empresa Crédito Fiscal por defecto
+  if (ncfEl) ncfEl.value = 'B01';
 
   showToast(`✅ Empresa vinculada: ${data.rnc} (${data.name})`, 'success');
 }
@@ -400,9 +389,15 @@ function applyDGIICompanyToEditClientRow(id, data) {
   const rstEl = document.getElementById(`edit-cli-rst-${id}`);
   const ncfEl = document.getElementById(`edit-cli-default-ncf-${id}`);
   const rstContainer = document.getElementById(`edit-cli-rst-container-${id}`);
+  const addrEl = document.getElementById(`edit-cli-address-${id}`);
+  const contactEl = document.getElementById(`edit-cli-contact-${id}`);
+  const emailEl = document.getElementById(`edit-cli-email-${id}`);
 
   if (nameEl) nameEl.value = data.name;
   if (nitEl) nitEl.value = data.rnc;
+  if (addrEl && data.address) addrEl.value = data.address;
+  if (contactEl && data.phone) contactEl.value = data.phone;
+  if (emailEl && data.email) emailEl.value = data.email;
   if (typeEl) {
     typeEl.value = 'empresa';
     if (rstContainer) rstContainer.style.display = 'flex';
@@ -452,16 +447,20 @@ async function autoFillClientDGII() {
 
     const addrEl = document.getElementById('cli-address');
     const contactEl = document.getElementById('cli-contact');
+    const emailEl = document.getElementById('cli-email');
     
     const clients = getClients();
     const localClient = clients.find(c => c.nit && c.nit.replace(/\D/g, '') === cleanId);
     
     if (localClient) {
-      if (addrEl) addrEl.value = localClient.address || '';
-      if (contactEl) contactEl.value = localClient.contact || localClient.phone || '';
-      showToast('✅ Datos de dirección y teléfono cargados de la base de datos local.', 'success');
+      if (addrEl) addrEl.value = localClient.address || data.address || '';
+      if (contactEl) contactEl.value = localClient.contact || localClient.phone || data.phone || '';
+      if (emailEl) emailEl.value = localClient.email || data.email || '';
+      showToast('✅ Datos de dirección, teléfono y correo cargados.', 'success');
     } else {
-      if (addrEl) addrEl.value = data.address || '';
+      if (addrEl && data.address) addrEl.value = data.address;
+      if (contactEl && data.phone) contactEl.value = data.phone;
+      if (emailEl && data.email) emailEl.value = data.email;
     }
   }
 }
@@ -504,17 +503,21 @@ async function autoFillEditClientDGII(id) {
 
     const addrEl = document.getElementById(`edit-cli-address-${id}`);
     const contactEl = document.getElementById(`edit-cli-contact-${id}`);
+    const emailEl = document.getElementById(`edit-cli-email-${id}`);
     
     const clients = getClients();
     const rncToFind = (data.rnc || val).replace(/\D/g, '');
     const localClient = clients.find(c => c.nit && c.nit.replace(/\D/g, '') === rncToFind);
     
     if (localClient) {
-      if (addrEl) addrEl.value = localClient.address || '';
-      if (contactEl) contactEl.value = localClient.contact || localClient.phone || '';
-      showToast('✅ Datos de dirección y teléfono cargados de la base de datos local.', 'success');
+      if (addrEl) addrEl.value = localClient.address || data.address || '';
+      if (contactEl) contactEl.value = localClient.contact || localClient.phone || data.phone || '';
+      if (emailEl) emailEl.value = localClient.email || data.email || '';
+      showToast('✅ Datos de dirección, teléfono y correo cargados.', 'success');
     } else {
-      if (addrEl) addrEl.value = data.address || '';
+      if (addrEl && data.address) addrEl.value = data.address;
+      if (contactEl && data.phone) contactEl.value = data.phone;
+      if (emailEl && data.email) emailEl.value = data.email;
     }
   }
 }

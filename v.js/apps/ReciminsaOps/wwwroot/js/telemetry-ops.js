@@ -1,22 +1,23 @@
 /* ============================================================================
-   TELEMETRY-OPS.JS – Consola de Supervisión Geoespacial en Tiempo Real (Reciminsa Ops v2.0)
+   TELEMETRY-OPS.JS – Consola de Supervisión Geoespacial y Puntos de Recolección (Reciminsa Ops v2.1)
    Implementa:
-   - Sección 3: Monitoreo de Telemetría cada 10s (0.1 Hz), gps_enabled, battery_level e is_mock
-   - Sección 4.1: Algoritmo inmune a Clock Drift (segundos_sin_senal calculado en servidor)
-   - Sección 4.2: Tres Estados Visuales en el Mapa + Temporizador Local de 1 Segundo:
-     * CONECTADO (en_turno = TRUE y segundos_sin_senal <= 60): Marcador Verde (#10b981)
-     * DESCONECTADO / SIN SEÑAL (en_turno = TRUE y segundos_sin_senal > 60): Marcador Rojo/Gris (#ef4444/#64748b) congelado
-     * FUERA_DE_TURNO (en_turno = FALSE): Marcador Azul/Inactivo (#3b82f6) en último cierre de ruta
+   - Monitoreo de Telemetría cada 10s (0.1 Hz), gps_enabled, battery_level e is_mock
+   - Algoritmo inmune a Clock Drift (segundos_sin_senal calculado en servidor)
+   - Segmentación limpia de polilíneas (sin líneas fantasma a coordenadas por defecto ni saltos imposibles)
+   - Gestión de Puntos de Recolección guardados -> envío a Reciminsa Field + notificaciones programadas e instantáneas
    ============================================================================ */
 
 let _opsMap = null;
 let _opsMarkers = {};
 let _opsPolylines = {};
+let _opsPointMarkers = {};
 let _opsTelemetryInterval = null;
 let _opsLocalSecondInterval = null;
 let _opsRealtimeChannel = null;
 let _opsFleetDevicesState = [];
+let _opsCollectionPointsState = [];
 let _opsPendingBitacorasCount = 0;
+let _opsMapPickMode = false;
 
 function _opsApiEndpoint(path) {
   return typeof window.getOpsApiUrl === 'function' ? window.getOpsApiUrl(path) : path;
@@ -30,6 +31,28 @@ function _getTelemetryOpsDbId() {
   } catch (_) {
     return 'default';
   }
+}
+
+function _escTele(val) {
+  return typeof escapeHtml === 'function'
+    ? escapeHtml(val)
+    : String(val ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function _haversineMetersOps(lat1, lon1, lat2, lon2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function _isLegacyFakeCoordOps(lat, lng) {
+  return Math.abs(Number(lat) - 18.486058) < 0.00001 && Math.abs(Number(lng) - (-69.931212)) < 0.00001;
 }
 
 function formatElapsedDisconnection(deltaSeconds) {
@@ -68,14 +91,14 @@ function renderTelemetryOpsPage(container) {
         <button class="btn-secondary" onclick="navigate('colaboradores')" style="font-size:0.84rem; padding:8px 14px;">
           🔑 Gestionar Pairing Codes
         </button>
-        <a href="/field/" target="_blank" class="btn-primary" style="background:var(--clr-primary-light); color:#0a0f1d; font-weight:700; font-size:0.84rem; padding:8px 14px; text-decoration:none;">
-          📱 Abrir Reciminsa Field (/field) ↗
-        </a>
+        <button type="button" id="btn-ops-open-collection-points" class="btn-primary" onclick="openCollectionPointModal()" style="background:var(--clr-primary-light); color:#0a0f1d; font-weight:800; font-size:0.84rem; padding:8px 14px;">
+          📍 Nuevo Punto de Recolección
+        </button>
       </div>
     </div>
 
     <!-- KPIs de Estado de Flota -->
-    <div class="stats-grid" style="margin-bottom:20px; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));">
+    <div class="stats-grid" style="margin-bottom:20px; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));">
       <div class="stat-card" style="border-color:rgba(16,185,129,0.4);">
         <div class="stat-label" style="color:#10b981;">🟢 Conectados (&le; 60s)</div>
         <div class="stat-value stat-value--green" id="tele-stat-online">0</div>
@@ -91,6 +114,11 @@ function renderTelemetryOpsPage(container) {
         <div class="stat-value" id="tele-stat-offshift" style="color:#60a5fa;">0</div>
         <div class="stat-sub">Jornada cerrada por chofer</div>
       </div>
+      <div class="stat-card" style="border-color:rgba(245,158,11,0.4);">
+        <div class="stat-label" style="color:#fbbf24;">📍 Puntos Guardados</div>
+        <div class="stat-value" id="tele-stat-points" style="color:#fbbf24;">0</div>
+        <div class="stat-sub">Enviados a Reciminsa Field</div>
+      </div>
       <div class="stat-card">
         <div class="stat-label">📥 Bitácoras Pendientes</div>
         <div class="stat-value stat-value--blue" id="tele-stat-pending-bit">0</div>
@@ -99,15 +127,20 @@ function renderTelemetryOpsPage(container) {
     </div>
 
     <!-- Mapa Geoespacial + Lista de Unidades -->
-    <div style="display:grid; grid-template-columns: 1.7fr 1fr; gap:18px; align-items:start;" class="telemetry-ops-grid">
+    <div style="display:grid; grid-template-columns: 1.7fr 1fr; gap:18px; align-items:start; margin-bottom:20px;" class="telemetry-ops-grid">
       <div class="card card--elevated" style="padding:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
-          <div style="font-weight:700; font-size:0.92rem;">🗺️ Mapa Operativo de Recolectores (vista_monitoreo_flota)</div>
+          <div style="font-weight:700; font-size:0.92rem;">🗺️ Mapa Operativo de Recolectores y Puntos</div>
           <div style="display:flex; gap:12px; font-size:0.76rem; flex-wrap:wrap;">
-            <span style="display:inline-flex; align-items:center; gap:5px;"><span style="width:10px; height:10px; border-radius:50%; background:#10b981; display:inline-block;"></span> Conectado (&le;60s)</span>
-            <span style="display:inline-flex; align-items:center; gap:5px;"><span style="width:10px; height:10px; border-radius:50%; background:#ef4444; border:2px solid #64748b; display:inline-block;"></span> Sin señal (&gt;60s)</span>
+            <span style="display:inline-flex; align-items:center; gap:5px;"><span style="width:10px; height:10px; border-radius:50%; background:#10b981; display:inline-block;"></span> Conectado</span>
+            <span style="display:inline-flex; align-items:center; gap:5px;"><span style="width:10px; height:10px; border-radius:50%; background:#ef4444; border:2px solid #64748b; display:inline-block;"></span> Sin señal</span>
             <span style="display:inline-flex; align-items:center; gap:5px;"><span style="width:10px; height:10px; border-radius:50%; background:#3b82f6; display:inline-block;"></span> Fuera de turno</span>
+            <span style="display:inline-flex; align-items:center; gap:5px;"><span style="width:10px; height:10px; border-radius:50%; background:#f59e0b; display:inline-block;"></span> Punto de Recolección</span>
           </div>
+        </div>
+        <div id="ops-map-pick-banner" class="hidden" style="margin-bottom:8px; padding:8px 12px; border-radius:8px; background:rgba(245,158,11,0.16); border:1px solid rgba(245,158,11,0.5); color:#fde68a; font-size:0.82rem; font-weight:700; display:none; justify-content:space-between; align-items:center; gap:8px;">
+          <span>📌 Toca cualquier lugar del mapa para seleccionar las coordenadas del Punto de Recolección</span>
+          <button type="button" class="btn-secondary" style="padding:4px 10px; font-size:0.75rem;" onclick="cancelOpsMapPickMode()">Cancelar</button>
         </div>
         <div id="ops-leaflet-map" style="width:100%; height:440px; border-radius:10px; overflow:hidden; border:1px solid var(--clr-border); background:#0f172a;"></div>
       </div>
@@ -119,6 +152,27 @@ function renderTelemetryOpsPage(container) {
         </div>
       </div>
     </div>
+
+    <!-- Panel de Puntos de Recolección Guardados (Enviados a Reciminsa Field con Alertas) -->
+    <div class="card card--elevated" style="padding:18px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+        <div>
+          <h3 style="margin:0; font-size:1.02rem; font-weight:800;">📍 Puntos de Recolección Guardados (Ruta &rarr; Reciminsa Field)</h3>
+          <p style="margin:3px 0 0; font-size:0.8rem; color:var(--clr-text-muted);">
+            Guarda ubicaciones y horarios de recogida. Se sincronizan automáticamente al teléfono de <strong>Reciminsa Field</strong> y disparan notificación al chofer cuando corresponde.
+          </p>
+        </div>
+        <button type="button" class="btn-primary" onclick="openCollectionPointModal()" style="background:var(--clr-primary-light); color:#0a0f1d; font-weight:800; font-size:0.82rem; padding:8px 14px;">
+          ➕ Agregar Punto
+        </button>
+      </div>
+      <div id="ops-collection-points-list" style="display:grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap:12px;">
+        <div style="padding:16px; text-align:center; color:var(--clr-text-muted); font-size:0.84rem; grid-column:1/-1;">Cargando puntos de recolección...</div>
+      </div>
+    </div>
+
+    <div id="ops-collection-point-modal-root"></div>
+
     <style>
       @media (max-width: 960px) {
         .telemetry-ops-grid { grid-template-columns: 1fr !important; }
@@ -130,7 +184,6 @@ function renderTelemetryOpsPage(container) {
   initOpsSupabaseRealtimeTelemetry();
   refreshTelemetryOpsView(false);
 
-  // Refresco desde servidor API cada 4s (trae segundos_sin_senal calculado con CURRENT_TIMESTAMP del servidor)
   if (_opsTelemetryInterval) clearInterval(_opsTelemetryInterval);
   _opsTelemetryInterval = setInterval(() => {
     if (typeof getCurrentPage === 'function' && getCurrentPage() === 'telemetria') {
@@ -138,7 +191,6 @@ function renderTelemetryOpsPage(container) {
     }
   }, 4000);
 
-  // Sección 4.2: Temporizador local de 1 segundo que incrementa segundos_sin_senal sin depender del reloj del navegador
   if (_opsLocalSecondInterval) clearInterval(_opsLocalSecondInterval);
   _opsLocalSecondInterval = setInterval(() => {
     if (typeof getCurrentPage !== 'function' || getCurrentPage() !== 'telemetria') return;
@@ -175,16 +227,53 @@ function initOpsLeafletMap() {
   }
   _opsMarkers = {};
   _opsPolylines = {};
+  _opsPointMarkers = {};
+  _opsMapPickMode = false;
 
-  // Coordenada inicial por defecto: Santo Domingo, República Dominicana
   _opsMap = L.map('ops-leaflet-map').setView([18.4861, -69.9312], 12);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; OpenStreetMap | Reciminsa Ops'
   }).addTo(_opsMap);
+
+  _opsMap.on('click', (ev) => {
+    if (!_opsMapPickMode) return;
+    _opsMapPickMode = false;
+    const banner = document.getElementById('ops-map-pick-banner');
+    if (banner) banner.style.display = 'none';
+    openCollectionPointModal(window._opsDraftCollectionPoint || null, {
+      latitud: +ev.latlng.lat.toFixed(6),
+      longitud: +ev.latlng.lng.toFixed(6)
+    });
+  });
+
   setTimeout(() => {
     try { if (_opsMap) _opsMap.invalidateSize(); } catch (_) {}
   }, 250);
+}
+
+function startOpsMapPickMode() {
+  window._opsDraftCollectionPoint = _collectCollectionPointModalDraft();
+  closeCollectionPointModal();
+  _opsMapPickMode = true;
+  const banner = document.getElementById('ops-map-pick-banner');
+  if (banner) {
+    banner.classList.remove('hidden');
+    banner.style.display = 'flex';
+  }
+  document.getElementById('ops-leaflet-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (typeof showToast === 'function') {
+    showToast('📌 Toca el mapa donde deseas ubicar el punto de recolección', 'info');
+  }
+}
+
+function cancelOpsMapPickMode() {
+  _opsMapPickMode = false;
+  const banner = document.getElementById('ops-map-pick-banner');
+  if (banner) banner.style.display = 'none';
+  if (window._opsDraftCollectionPoint) {
+    openCollectionPointModal(window._opsDraftCollectionPoint);
+  }
 }
 
 function initOpsSupabaseRealtimeTelemetry() {
@@ -214,6 +303,7 @@ async function refreshTelemetryOpsView(manual = false) {
     if (res.ok) {
       const data = await res.json();
       _opsFleetDevicesState = Array.isArray(data.devices) ? data.devices : [];
+      _opsCollectionPointsState = Array.isArray(data.puntos_recoleccion) ? data.puntos_recoleccion : [];
       const bitacoras = Array.isArray(data.bitacoras) ? data.bitacoras : [];
       _opsPendingBitacorasCount = bitacoras.filter(
         (b) => b.estado_aprobacion !== 'ACEPTADA' && b.estado_registro !== 'ANULADO' && !b.guardado_en_supabase
@@ -222,13 +312,12 @@ async function refreshTelemetryOpsView(manual = false) {
       renderTelemetryStateToDom();
 
       if (manual && typeof showToast === 'function') {
-        showToast('🛰️ Telemetría sincronizada en tiempo real con la flota', 'info');
+        showToast('🛰️ Telemetría y puntos sincronizados en tiempo real', 'info');
       }
       return;
     }
   } catch (_) {}
 
-  // Respaldo directo contra Supabase (vista_monitoreo_flota) cuando Reciminsa Ops consulta directo la BD
   try {
     if (typeof isSupabaseActive !== 'undefined' && isSupabaseActive && supabaseClient) {
       const { data: rows, error } = await supabaseClient
@@ -275,15 +364,64 @@ function renderTelemetryStateToDom() {
   const onlineEl = document.getElementById('tele-stat-online');
   const offlineEl = document.getElementById('tele-stat-offline');
   const offShiftEl = document.getElementById('tele-stat-offshift');
+  const pointsEl = document.getElementById('tele-stat-points');
   const pendEl = document.getElementById('tele-stat-pending-bit');
 
   if (onlineEl) onlineEl.textContent = connectedCount;
   if (offlineEl) offlineEl.textContent = disconnectedCount;
   if (offShiftEl) offShiftEl.textContent = offShiftCount;
+  if (pointsEl) pointsEl.textContent = _opsCollectionPointsState.length;
   if (pendEl) pendEl.textContent = _opsPendingBitacorasCount;
 
   updateOpsMapMarkers(pairedDevices);
+  updateOpsCollectionPointMarkers(_opsCollectionPointsState);
   renderOpsUnitsStatusList(_opsFleetDevicesState);
+  renderOpsCollectionPointsList(_opsCollectionPointsState);
+}
+
+/**
+ * Construye segmentos continuos del rastro GPS evitando líneas fantasma:
+ * - Descarta la coordenada heredada de prueba (18.486058, -69.931212)
+ * - Filtra solo el último día/jornada activa
+ * - Rompe la polilínea si existe un salto imposible (> 5 km en < 3 min o brecha > 3 horas)
+ */
+function buildCleanContinuousTrackSegments(recentTrack) {
+  if (!Array.isArray(recentTrack) || recentTrack.length < 2) return [];
+
+  const valid = recentTrack
+    .map((t) => ({
+      lat: Number(t.latitud),
+      lng: Number(t.longitud),
+      ts: t.received_at ? new Date(t.received_at).getTime() : 0
+    }))
+    .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
+    .filter((p) => !(Math.abs(p.lat) < 0.000001 && Math.abs(p.lng) < 0.000001))
+    .filter((p) => !_isLegacyFakeCoordOps(p.lat, p.lng));
+
+  if (valid.length < 2) return [];
+
+  const segments = [];
+  let current = [[valid[0].lat, valid[0].lng]];
+
+  for (let i = 1; i < valid.length; i++) {
+    const prev = valid[i - 1];
+    const curr = valid[i];
+    const distM = _haversineMetersOps(prev.lat, prev.lng, curr.lat, curr.lng);
+    const dtMs = prev.ts && curr.ts ? Math.abs(curr.ts - prev.ts) : 60000;
+    const isTeleportJump = distM > 5000 && dtMs < 3 * 60 * 1000;
+    const isLongBreak = dtMs > 3 * 60 * 60 * 1000;
+
+    if (isTeleportJump || isLongBreak) {
+      if (current.length > 1) segments.push(current);
+      current = [[curr.lat, curr.lng]];
+    } else {
+      current.push([curr.lat, curr.lng]);
+    }
+  }
+  if (current.length > 1) segments.push(current);
+
+  // Mostrar solo el segmento continuo más reciente del turno
+  return segments.length > 0 ? [segments[segments.length - 1]] : [];
 }
 
 function updateOpsMapMarkers(pairedDevices) {
@@ -295,6 +433,7 @@ function updateOpsMapMarkers(pairedDevices) {
     const lat = Number(dev.last_latitude);
     const lng = Number(dev.last_longitude);
     if (isNaN(lat) || isNaN(lng) || (Math.abs(lat) < 0.000001 && Math.abs(lng) < 0.000001)) return;
+    if (_isLegacyFakeCoordOps(lat, lng)) return;
 
     bounds.push([lat, lng]);
 
@@ -319,7 +458,6 @@ function updateOpsMapMarkers(pairedDevices) {
       statusBadge = `<span style="color:#3b82f6; font-weight:800;">🔵 Fuera de turno (Cierre de ruta)</span>`;
     }
 
-    // Si hay alerta antifraude (Mock GPS o sensor GPS apagado), borde de alerta crítica
     if (dev.is_mock_location || dev.gps_enabled === false) {
       strokeColor = '#dc2626';
     }
@@ -341,21 +479,17 @@ function updateOpsMapMarkers(pairedDevices) {
       iconAnchor: [13, 13]
     });
 
-    const _esc = (val) => (typeof escapeHtml === 'function')
-      ? escapeHtml(val)
-      : String(val ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-
     const popupContent = `
       <div style="font-family:sans-serif; min-width:220px; font-size:12.5px; color:#0f172a;">
-        <div style="font-weight:800; font-size:14px; margin-bottom:4px;">👷 ${_esc(empName)}</div>
+        <div style="font-weight:800; font-size:14px; margin-bottom:4px;">👷 ${_escTele(empName)}</div>
         <div style="margin-bottom:6px;">${statusBadge}</div>
-        <div><strong>Hardware ID:</strong> <code>${_esc(dev.android_id || 'N/A')}</code></div>
-        <div><strong>Terminal:</strong> ${_esc(dev.device_model || 'Android')} &bull; 🔋 ${Number(dev.battery_level ?? 100)}%</div>
+        <div><strong>Hardware ID:</strong> <code>${_escTele(dev.android_id || 'N/A')}</code></div>
+        <div><strong>Terminal:</strong> ${_escTele(dev.device_model || 'Android')} &bull; 🔋 ${Number(dev.battery_level ?? 100)}%</div>
         ${dev.is_mock_location ? `<div style="margin:4px 0; padding:4px 6px; border-radius:4px; background:#fef2f2; border:1px solid #ef4444; color:#b91c1c; font-weight:800;">🚨 ALERTA: GPS Falso (Mock Location) Detectado</div>` : ''}
         ${dev.gps_enabled === false ? `<div style="margin:4px 0; padding:4px 6px; border-radius:4px; background:#fffbeb; border:1px solid #f59e0b; color:#b45309; font-weight:800;">⚠️ ALERTA: Sensor GPS apagado manualmente</div>` : ''}
         <div><strong>Coordenada ${visualState === 'CONECTADO' ? 'Actual' : (visualState === 'FUERA_DE_TURNO' ? 'Cierre Ruta' : 'Congelada')}:</strong> ${lat.toFixed(6)}, ${lng.toFixed(6)}</div>
         <div><strong>Velocidad:</strong> ${Number(dev.last_speed || 0).toFixed(1)} m/s | <strong>Precisión:</strong> &plusmn;${Number(dev.last_accuracy || 0).toFixed(1)}m</div>
-        <div style="color:#475569; font-size:11px; margin-top:4px;">Último reporte servidor: ${_esc(dev.last_seen_at ? new Date(dev.last_seen_at).toLocaleTimeString() : 'N/A')}</div>
+        <div style="color:#475569; font-size:11px; margin-top:4px;">Último reporte servidor: ${_escTele(dev.last_seen_at ? new Date(dev.last_seen_at).toLocaleTimeString() : 'N/A')}</div>
       </div>
     `;
 
@@ -369,22 +503,24 @@ function updateOpsMapMarkers(pairedDevices) {
         .bindPopup(popupContent);
     }
 
-    if (Array.isArray(dev.recent_track) && dev.recent_track.length > 1) {
-      const latlngs = dev.recent_track
-        .map((t) => [Number(t.latitud), Number(t.longitud)])
-        .filter(([a, b]) => !isNaN(a) && !isNaN(b));
-      const lineColor = visualState === 'CONECTADO' ? '#10b981' : (visualState === 'FUERA_DE_TURNO' ? '#3b82f6' : '#64748b');
+    const cleanSegments = buildCleanContinuousTrackSegments(dev.recent_track);
+    const lineColor = visualState === 'CONECTADO' ? '#10b981' : (visualState === 'FUERA_DE_TURNO' ? '#3b82f6' : '#64748b');
+
+    if (cleanSegments.length > 0 && cleanSegments[0].length > 1) {
       if (_opsPolylines[dev.id]) {
-        _opsPolylines[dev.id].setLatLngs(latlngs);
-        _opsPolylines[dev.id].setStyle({ color: lineColor });
+        _opsPolylines[dev.id].setLatLngs(cleanSegments[0]);
+        _opsPolylines[dev.id].setStyle({ color: lineColor, dashArray: visualState === 'CONECTADO' ? null : '6, 6' });
       } else {
-        _opsPolylines[dev.id] = L.polyline(latlngs, {
+        _opsPolylines[dev.id] = L.polyline(cleanSegments[0], {
           color: lineColor,
           weight: 3,
           opacity: 0.75,
           dashArray: visualState === 'CONECTADO' ? null : '6, 6'
         }).addTo(_opsMap);
       }
+    } else if (_opsPolylines[dev.id]) {
+      try { _opsMap.removeLayer(_opsPolylines[dev.id]); } catch (_) {}
+      delete _opsPolylines[dev.id];
     }
   });
 
@@ -392,6 +528,53 @@ function updateOpsMapMarkers(pairedDevices) {
     _opsMap.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
     _opsMap._hasCenteredOnce = true;
   }
+}
+
+function updateOpsCollectionPointMarkers(points) {
+  if (!_opsMap || typeof L === 'undefined') return;
+  const activeIds = new Set();
+
+  (points || []).forEach((pt) => {
+    const lat = Number(pt.latitud);
+    const lng = Number(pt.longitud);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (Math.abs(lat) < 0.000001 && Math.abs(lng) < 0.000001)) return;
+    activeIds.add(String(pt.id));
+
+    const isDone = pt.estado === 'COMPLETADO';
+    const bg = isDone ? '#10b981' : '#f59e0b';
+    const icon = L.divIcon({
+      className: 'recim-ops-point-marker',
+      html: `<div style="width:24px;height:24px;border-radius:8px;background:${bg};border:2px solid #0f172a;box-shadow:0 2px 8px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;font-size:13px;">📍</div>`,
+      iconSize: [24, 24],
+      iconAnchor: [12, 12]
+    });
+
+    const schedText = [pt.fecha_programada, pt.hora_programada].filter(Boolean).join(' ') || 'Sin hora fija';
+    const popup = `
+      <div style="font-family:sans-serif; min-width:200px; font-size:12px; color:#0f172a;">
+        <div style="font-weight:800; font-size:13.5px; margin-bottom:3px;">📍 ${_escTele(pt.nombre)}</div>
+        <div style="color:#475569; margin-bottom:4px;">${_escTele(pt.direccion || 'Sin dirección')}</div>
+        <div><strong>Chofer:</strong> ${_escTele(pt.colaborador_nombre || 'Todos')}</div>
+        <div><strong>Horario:</strong> ${_escTele(schedText)} (${_escTele(pt.frecuencia || 'UNICA')})</div>
+        <div><strong>Estado:</strong> ${isDone ? '✅ Completado' : '⏳ Pendiente'}</div>
+      </div>
+    `;
+
+    if (_opsPointMarkers[pt.id]) {
+      _opsPointMarkers[pt.id].setLatLng([lat, lng]);
+      _opsPointMarkers[pt.id].setIcon(icon);
+      _opsPointMarkers[pt.id].setPopupContent(popup);
+    } else {
+      _opsPointMarkers[pt.id] = L.marker([lat, lng], { icon }).addTo(_opsMap).bindPopup(popup);
+    }
+  });
+
+  Object.keys(_opsPointMarkers).forEach((id) => {
+    if (!activeIds.has(String(id))) {
+      try { _opsMap.removeLayer(_opsPointMarkers[id]); } catch (_) {}
+      delete _opsPointMarkers[id];
+    }
+  });
 }
 
 function renderOpsUnitsStatusList(devices) {
@@ -407,10 +590,6 @@ function renderOpsUnitsStatusList(devices) {
     `;
     return;
   }
-
-  const _esc = (val) => (typeof escapeHtml === 'function')
-    ? escapeHtml(val)
-    : String(val ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
   listEl.innerHTML = devices.map((dev) => {
     const visualState = resolveUnitVisualState(dev);
@@ -435,47 +614,403 @@ function renderOpsUnitsStatusList(devices) {
       pillHtml = `<span style="background:rgba(239,68,68,0.2); color:#f87171; padding:2px 8px; border-radius:99px; font-size:0.72rem; font-weight:800;">🔴 ${formatElapsedDisconnection(secs)}</span>`;
     }
 
-    const latStr = dev.last_latitude !== null && dev.last_latitude !== undefined
+    const hasRealCoord = dev.last_latitude !== null && dev.last_latitude !== undefined && !_isLegacyFakeCoordOps(dev.last_latitude, dev.last_longitude);
+    const latStr = hasRealCoord
       ? `${Number(dev.last_latitude).toFixed(5)}, ${Number(dev.last_longitude).toFixed(5)}`
-      : 'Sin coordenadas aún';
+      : 'Esperando GPS real...';
 
-    const safeAndroidId = _esc(dev.android_id || 'Pendiente');
+    const safeAndroidId = _escTele(dev.android_id || 'Pendiente');
     const safeBattery = dev.battery_level !== null && dev.battery_level !== undefined ? Number(dev.battery_level) : null;
 
     return `
       <div style="padding:12px; border-radius:8px; border:1px solid ${borderClr}; background:${bgClr}; font-size:0.8rem;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:6px; flex-wrap:wrap;">
-          <strong style="font-size:0.88rem; color:var(--clr-text);">👷 ${_esc(empName)}</strong>
+          <strong style="font-size:0.88rem; color:var(--clr-text);">👷 ${_escTele(empName)}</strong>
           ${pillHtml}
         </div>
-        <div style="color:var(--clr-text-secondary); display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); gap:6px 10px; font-size:0.76rem;">
-          <div style="display:flex; align-items:center; gap:4px; min-width:0;">📱 <strong>ANDROID_ID:</strong> <code style="display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom;" title="${safeAndroidId}">${safeAndroidId}</code></div>
-          <div>🏷️ <strong>Equipo:</strong> ${_esc(dev.device_model || '—')} ${safeBattery !== null ? `<span style="white-space:nowrap; display:inline-block;">(🔋 ${safeBattery}%)</span>` : ''}</div>
-          <div>📍 <strong>${visualState === 'CONECTADO' ? 'Posición:' : (visualState === 'FUERA_DE_TURNO' ? 'Cierre ruta:' : 'Congelada:')}</strong> ${_esc(latStr)}</div>
-          <div>🚗 <strong>Velocidad:</strong> ${Number(dev.last_speed || 0).toFixed(1)} m/s</div>
+        <div style="color:var(--clr-text-secondary); margin-bottom:4px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0;">
+          <span>ANDROID_ID:</span> <code style="color:var(--clr-primary-light); font-size:0.75rem; max-width:100%; overflow-x:auto; display:inline-block;">${safeAndroidId}</code>
         </div>
-        ${dev.is_mock_location ? `<div style="margin-top:6px; padding:5px 8px; border-radius:6px; background:rgba(239,68,68,0.2); border:1px solid #ef4444; color:#fca5a5; font-size:0.74rem; font-weight:800;">🚨 ALERTA DE AUDITORÍA: GPS Simulado (Mock Location) activo — Bitácoras bloqueadas</div>` : ''}
-        ${dev.gps_enabled === false ? `<div style="margin-top:6px; padding:5px 8px; border-radius:6px; background:rgba(245,158,11,0.18); border:1px solid #f59e0b; color:#fcd34d; font-size:0.74rem; font-weight:700;">⚠️ Sensor GPS apagado en el teléfono (${Number(dev.battery_level ?? 100)}% batería)</div>` : ''}
-        ${dev.last_latitude && _opsMap ? `
-          <div style="margin-top:8px; text-align:right;">
-            <button type="button" onclick="focusOpsMapOnDevice(${Number(dev.last_latitude)}, ${Number(dev.last_longitude)}, ${Number(dev.id) || 0})" style="background:var(--clr-surface-3); border:1px solid var(--clr-border); color:var(--clr-primary-light); border-radius:6px; padding:4px 10px; font-size:0.74rem; cursor:pointer; font-weight:600;">
-              🎯 Centrar en Mapa
-            </button>
-          </div>
-        ` : ''}
+        <div style="color:var(--clr-text-muted); font-size:0.75rem; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          <span>📱 ${_escTele(dev.device_model || 'Sin terminal')}</span>
+          <span style="white-space:nowrap; display:inline-flex; align-items:center;">&bull; 🔋 ${safeBattery !== null ? `${safeBattery}%` : '--%'}</span>
+        </div>
+        <div style="color:var(--clr-text-muted); font-size:0.75rem; margin-top:2px;">
+          📍 ${latStr}
+        </div>
+        ${dev.is_mock_location ? `<div style="margin-top:6px; padding:4px 8px; border-radius:6px; background:rgba(239,68,68,0.2); color:#fca5a5; font-size:0.73rem; font-weight:700;">🚨 GPS Falso Detectado (Mock Location)</div>` : ''}
+        ${dev.gps_enabled === false ? `<div style="margin-top:6px; padding:4px 8px; border-radius:6px; background:rgba(245,158,11,0.2); color:#fcd34d; font-size:0.73rem; font-weight:700;">⚠️ Sensor GPS apagado en el teléfono</div>` : ''}
       </div>
     `;
   }).join('');
 }
 
-function focusOpsMapOnDevice(lat, lng, devId) {
-  if (!_opsMap) return;
-  _opsMap.setView([lat, lng], 16);
-  if (_opsMarkers[devId]) {
-    _opsMarkers[devId].openPopup();
+// ============================================================================
+// GESTIÓN DE PUNTOS DE RECOLECCIÓN GUARDADOS (Ops -> Field + Notificaciones)
+// ============================================================================
+function renderOpsCollectionPointsList(points) {
+  const wrap = document.getElementById('ops-collection-points-list');
+  if (!wrap) return;
+
+  if (!Array.isArray(points) || points.length === 0) {
+    wrap.innerHTML = `
+      <div style="grid-column:1/-1; padding:20px; text-align:center; border:1px dashed var(--clr-border); border-radius:10px; color:var(--clr-text-muted); font-size:0.84rem;">
+        No tienes puntos de recolección guardados todavía.<br>
+        Pulsa <strong>📍 Nuevo Punto de Recolección</strong> para guardar direcciones/clientes y enviarlos automáticamente con alertas a <strong>Reciminsa Field</strong>.
+      </div>
+    `;
+    return;
+  }
+
+  wrap.innerHTML = points.map((pt) => {
+    const isDone = pt.estado === 'COMPLETADO';
+    const sched = [pt.fecha_programada, pt.hora_programada].filter(Boolean).join(' · ') || 'Cualquier hora';
+    const freqLabel = pt.frecuencia === 'DIARIA' ? '🔁 Diaria' : (pt.frecuencia === 'SEMANAL' ? '📅 Semanal' : '📌 Única');
+    const coordsOk = Number.isFinite(Number(pt.latitud)) && Number.isFinite(Number(pt.longitud)) && pt.latitud !== null;
+
+    return `
+      <div style="padding:14px; border-radius:10px; background:var(--clr-surface-2); border:1px solid ${isDone ? 'rgba(16,185,129,0.4)' : 'rgba(245,158,11,0.38)'}; display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+          <strong style="font-size:0.92rem; color:var(--clr-text);">📍 ${_escTele(pt.nombre)}</strong>
+          <span style="padding:2px 8px; border-radius:99px; font-size:0.7rem; font-weight:800; white-space:nowrap; background:${isDone ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.2)'}; color:${isDone ? '#10b981' : '#fbbf24'};">
+            ${isDone ? '✅ Completado' : '⏳ Pendiente'}
+          </span>
+        </div>
+        ${pt.direccion ? `<div style="font-size:0.79rem; color:var(--clr-text-secondary);">🏠 ${_escTele(pt.direccion)}</div>` : ''}
+        <div style="font-size:0.76rem; color:var(--clr-text-muted); display:flex; flex-direction:column; gap:3px;">
+          <div>👷 <strong>Chofer:</strong> ${_escTele(pt.colaborador_nombre || 'Todos los choferes')}</div>
+          <div>⏰ <strong>Horario:</strong> ${_escTele(sched)} &bull; ${freqLabel}</div>
+          ${pt.telefono ? `<div>📞 ${_escTele(pt.telefono)}${pt.correo ? ` &bull; ✉️ ${_escTele(pt.correo)}` : ''}</div>` : (pt.correo ? `<div>✉️ ${_escTele(pt.correo)}</div>` : '')}
+          ${coordsOk ? `<div>🌐 GPS: ${Number(pt.latitud).toFixed(5)}, ${Number(pt.longitud).toFixed(5)}</div>` : ''}
+          ${pt.notas ? `<div>📝 ${_escTele(pt.notas)}</div>` : ''}
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
+          <button type="button" class="btn-secondary" style="font-size:0.74rem; padding:5px 9px; border-color:rgba(245,158,11,0.45); color:#fbbf24;" onclick="notifyCollectionPointNow(${Number(pt.id)})">
+            🔔 Notificar Field
+          </button>
+          ${coordsOk ? `<button type="button" class="btn-secondary" style="font-size:0.74rem; padding:5px 9px;" onclick="focusCollectionPointOnMap(${Number(pt.latitud)}, ${Number(pt.longitud)})">🗺️ Ver</button>` : ''}
+          <button type="button" class="btn-secondary" style="font-size:0.74rem; padding:5px 9px;" onclick="editCollectionPointById(${Number(pt.id)})">✏️ Editar</button>
+          <button type="button" class="btn-danger" style="font-size:0.74rem; padding:5px 9px;" onclick="deleteCollectionPoint(${Number(pt.id)})">🗑️</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function focusCollectionPointOnMap(lat, lng) {
+  if (_opsMap) {
+    _opsMap.setView([lat, lng], 16);
+    document.getElementById('ops-leaflet-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
+function editCollectionPointById(pointId) {
+  const pt = _opsCollectionPointsState.find((p) => Number(p.id) === Number(pointId));
+  if (pt) openCollectionPointModal(pt);
+}
+
+function _collectCollectionPointModalDraft() {
+  return {
+    id: document.getElementById('cp-id')?.value || '',
+    nombre: document.getElementById('cp-nombre')?.value.trim() || '',
+    rnc: document.getElementById('cp-rnc')?.value.trim() || '',
+    direccion: document.getElementById('cp-direccion')?.value.trim() || '',
+    telefono: document.getElementById('cp-telefono')?.value.trim() || '',
+    correo: document.getElementById('cp-correo')?.value.trim() || '',
+    latitud: document.getElementById('cp-lat')?.value.trim() || '',
+    longitud: document.getElementById('cp-lng')?.value.trim() || '',
+    colaborador_id: document.getElementById('cp-colab')?.value || '',
+    fecha_programada: document.getElementById('cp-fecha')?.value || '',
+    hora_programada: document.getElementById('cp-hora')?.value || '',
+    frecuencia: document.getElementById('cp-frecuencia')?.value || 'UNICA',
+    notas: document.getElementById('cp-notas')?.value.trim() || ''
+  };
+}
+
+function openCollectionPointModal(existing = null, pickedCoords = null) {
+  let root = document.getElementById('ops-collection-point-modal-root');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'ops-collection-point-modal-root';
+    document.body.appendChild(root);
+  }
+
+  const pt = { ...(existing || {}), ...(pickedCoords || {}) };
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  // Obtener lista de choferes vinculados/activos desde la flota actual
+  const seenColabs = new Map();
+  _opsFleetDevicesState.forEach((d) => {
+    if (d.colaborador_id) {
+      seenColabs.set(Number(d.colaborador_id), d.nombre_empleado || d.colaborador_nombre || `Chofer #${d.colaborador_id}`);
+    }
+  });
+  const colabOptions = Array.from(seenColabs.entries())
+    .map(([cid, cname]) => `<option value="${cid}" ${Number(pt.colaborador_id) === cid ? 'selected' : ''}>👷 ${_escTele(cname)}</option>`)
+    .join('');
+
+  const clients = typeof getClients === 'function' ? getClients() : [];
+  const clientOpts = clients
+    .map((c, idx) => `<option value="${idx}">${_escTele(c.name || '')}${c.nit ? ' (' + _escTele(c.nit) + ')' : ''}</option>`)
+    .join('');
+
+  root.innerHTML = `
+    <div style="position:fixed; inset:0; background:rgba(0,0,0,0.78); backdrop-filter:blur(4px); z-index:9999; display:flex; align-items:center; justify-content:center; padding:14px; overflow-y:auto;">
+      <div class="card card--elevated" style="max-width:560px; width:100%; padding:22px; background:var(--clr-surface-2); border:1px solid rgba(245,158,11,0.45); max-height:92vh; overflow-y:auto;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+          <h3 style="margin:0; font-size:1.08rem; color:#fbbf24;">📍 ${pt.id ? 'Editar' : 'Nuevo'} Punto de Recolección</h3>
+          <button type="button" onclick="closeCollectionPointModal()" style="background:none; border:none; color:var(--clr-text-muted); font-size:1.25rem; cursor:pointer;">✕</button>
+        </div>
+
+        <input type="hidden" id="cp-id" value="${_escTele(pt.id || '')}" />
+
+        ${clients.length > 0 ? `
+          <div class="form-group" style="margin-bottom:10px;">
+            <label class="form-label" style="font-size:0.78rem;">Cargar desde Cliente Guardado (Opcional)</label>
+            <select id="cp-client-preset" class="form-select" onchange="applyClientToCollectionPointModal(this.value)">
+              <option value="">-- Seleccionar cliente existente --</option>
+              ${clientOpts}
+            </select>
+          </div>
+        ` : ''}
+
+        <div class="form-group" style="margin-bottom:10px;">
+          <label class="form-label" style="font-size:0.78rem;">Buscar empresa / RNC / dirección (DGII + Mapa RD)</label>
+          <div style="display:flex; gap:8px;">
+            <input id="cp-lookup-input" type="text" class="form-input" placeholder="Ej: 101010632 o Supermercados Nacional Santo Domingo" style="flex:1;" />
+            <button type="button" class="btn-secondary" onclick="lookupCompanyForCollectionPoint()" style="white-space:nowrap;">🔍 Buscar</button>
+          </div>
+        </div>
+
+        <div class="form-row" style="grid-template-columns:2fr 1fr; gap:10px; margin-bottom:10px;">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" style="font-size:0.78rem;">Nombre del Punto / Empresa *</label>
+            <input id="cp-nombre" type="text" class="form-input" value="${_escTele(pt.nombre || '')}" placeholder="Ej: Plaza Industrial Norte" required />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" style="font-size:0.78rem;">RNC (Opcional)</label>
+            <input id="cp-rnc" type="text" class="form-input" value="${_escTele(pt.rnc || '')}" placeholder="131000001" />
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:10px;">
+          <label class="form-label" style="font-size:0.78rem;">Dirección Física</label>
+          <input id="cp-direccion" type="text" class="form-input" value="${_escTele(pt.direccion || '')}" placeholder="Calle, sector, ciudad..." />
+        </div>
+
+        <div class="form-row" style="grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" style="font-size:0.78rem;">Teléfono</label>
+            <input id="cp-telefono" type="text" class="form-input" value="${_escTele(pt.telefono || '')}" placeholder="809-000-0000" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" style="font-size:0.78rem;">Correo</label>
+            <input id="cp-correo" type="email" class="form-input" value="${_escTele(pt.correo || '')}" placeholder="contacto@empresa.do" />
+          </div>
+        </div>
+
+        <div class="form-row" style="grid-template-columns:1fr 1fr auto; gap:8px; align-items:end; margin-bottom:10px;">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" style="font-size:0.78rem;">Latitud GPS</label>
+            <input id="cp-lat" type="number" step="0.000001" class="form-input" value="${pt.latitud !== undefined && pt.latitud !== null ? _escTele(pt.latitud) : ''}" placeholder="18.486100" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" style="font-size:0.78rem;">Longitud GPS</label>
+            <input id="cp-lng" type="number" step="0.000001" class="form-input" value="${pt.longitud !== undefined && pt.longitud !== null ? _escTele(pt.longitud) : ''}" placeholder="-69.931200" />
+          </div>
+          <button type="button" class="btn-secondary" onclick="startOpsMapPickMode()" style="height:40px; white-space:nowrap;">📌 Elegir en Mapa</button>
+        </div>
+
+        <div class="form-row" style="grid-template-columns:1fr 1fr 1fr; gap:8px; margin-bottom:10px;">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" style="font-size:0.78rem;">Fecha Programada</label>
+            <input id="cp-fecha" type="date" class="form-input" value="${_escTele(pt.fecha_programada || todayIso)}" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" style="font-size:0.78rem;">Hora (Alerta)</label>
+            <input id="cp-hora" type="time" class="form-input" value="${_escTele(pt.hora_programada || '09:00')}" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" style="font-size:0.78rem;">Frecuencia</label>
+            <select id="cp-frecuencia" class="form-select">
+              <option value="UNICA" ${(pt.frecuencia || 'UNICA') === 'UNICA' ? 'selected' : ''}>Única</option>
+              <option value="DIARIA" ${pt.frecuencia === 'DIARIA' ? 'selected' : ''}>Diaria</option>
+              <option value="SEMANAL" ${pt.frecuencia === 'SEMANAL' ? 'selected' : ''}>Semanal</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:10px;">
+          <label class="form-label" style="font-size:0.78rem;">Chofer Asignado (Reciminsa Field)</label>
+          <select id="cp-colab" class="form-select">
+            <option value="">🚛 Todos los choferes de la empresa</option>
+            ${colabOptions}
+          </select>
+        </div>
+
+        <div class="form-group" style="margin-bottom:16px;">
+          <label class="form-label" style="font-size:0.78rem;">Instrucciones / Notas para el Chofer</label>
+          <textarea id="cp-notas" class="form-input" rows="2" placeholder="Ej: Entrar por portón trasero, preguntar por encargado de almacén...">${_escTele(pt.notas || '')}</textarea>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap;">
+          <button type="button" class="btn-secondary" onclick="closeCollectionPointModal()">Cancelar</button>
+          <button type="button" class="btn-primary" onclick="saveCollectionPointFromModal()" style="background:#10b981; color:#06130d; font-weight:800;">
+            📤 Guardar y Enviar a Reciminsa Field
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function closeCollectionPointModal() {
+  const root = document.getElementById('ops-collection-point-modal-root');
+  if (root) root.innerHTML = '';
+}
+
+function applyClientToCollectionPointModal(idxStr) {
+  if (idxStr === '' || typeof getClients !== 'function') return;
+  const c = getClients()[Number(idxStr)];
+  if (!c) return;
+  if (document.getElementById('cp-nombre')) document.getElementById('cp-nombre').value = c.name || '';
+  if (document.getElementById('cp-rnc')) document.getElementById('cp-rnc').value = c.nit || '';
+  if (document.getElementById('cp-direccion')) document.getElementById('cp-direccion').value = c.address || '';
+  if (document.getElementById('cp-telefono')) document.getElementById('cp-telefono').value = c.contact || c.phone || '';
+  if (document.getElementById('cp-correo')) document.getElementById('cp-correo').value = c.email || '';
+}
+
+async function lookupCompanyForCollectionPoint() {
+  const q = document.getElementById('cp-lookup-input')?.value.trim();
+  if (!q) {
+    if (typeof showToast === 'function') showToast('Ingresa un RNC, nombre de empresa o dirección', 'warning');
+    return;
+  }
+  try {
+    if (typeof showToast === 'function') showToast('🔍 Buscando empresa y ubicación en RD...', 'info');
+    const res = await fetch(_opsApiEndpoint(`/api/v1/company/lookup?q=${encodeURIComponent(q)}`));
+    const data = await res.json();
+    if (data && data.found) {
+      if (data.name && document.getElementById('cp-nombre')) document.getElementById('cp-nombre').value = data.tradeName || data.name;
+      if (data.rnc && document.getElementById('cp-rnc')) document.getElementById('cp-rnc').value = data.rnc;
+      if (data.address && document.getElementById('cp-direccion')) document.getElementById('cp-direccion').value = data.address;
+      if (data.phone && document.getElementById('cp-telefono')) document.getElementById('cp-telefono').value = data.phone;
+      if (data.email && document.getElementById('cp-correo')) document.getElementById('cp-correo').value = data.email;
+      if (data.lat && document.getElementById('cp-lat')) document.getElementById('cp-lat').value = data.lat;
+      if (data.lng && document.getElementById('cp-lng')) document.getElementById('cp-lng').value = data.lng;
+      if (typeof showToast === 'function') showToast(`✅ Datos cargados (${data.source || 'DGII + Mapa'})`, 'success');
+      return;
+    }
+    const geoRes = await fetch(_opsApiEndpoint(`/api/v1/geocode?q=${encodeURIComponent(q)}`));
+    const geoData = await geoRes.json();
+    if (geoData && Array.isArray(geoData.results) && geoData.results.length > 0) {
+      const top = geoData.results[0];
+      if (document.getElementById('cp-nombre') && !document.getElementById('cp-nombre').value) document.getElementById('cp-nombre').value = top.name;
+      if (document.getElementById('cp-direccion')) document.getElementById('cp-direccion').value = top.address;
+      if (document.getElementById('cp-lat')) document.getElementById('cp-lat').value = top.lat;
+      if (document.getElementById('cp-lng')) document.getElementById('cp-lng').value = top.lng;
+      if (top.phone && document.getElementById('cp-telefono')) document.getElementById('cp-telefono').value = top.phone;
+      if (top.email && document.getElementById('cp-correo')) document.getElementById('cp-correo').value = top.email;
+      if (typeof showToast === 'function') showToast('✅ Ubicación encontrada en mapa RD', 'success');
+    } else if (typeof showToast === 'function') {
+      showToast('⚠️ No se encontraron resultados automáticos; puedes llenar o tocar el mapa', 'warning');
+    }
+  } catch (_) {
+    if (typeof showToast === 'function') showToast('❌ Error buscando ubicación', 'error');
+  }
+}
+
+async function saveCollectionPointFromModal() {
+  const draft = _collectCollectionPointModalDraft();
+  if (!draft.nombre) {
+    if (typeof showToast === 'function') showToast('⚠️ Escribe el nombre del punto de recolección', 'warning');
+    return;
+  }
+
+  try {
+    const res = await fetch(_opsApiEndpoint('/api/v1/ops/collection-points'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        db_id: _getTelemetryOpsDbId(),
+        id: draft.id ? Number(draft.id) : undefined,
+        nombre: draft.nombre,
+        rnc: draft.rnc,
+        direccion: draft.direccion,
+        telefono: draft.telefono,
+        correo: draft.correo,
+        latitud: draft.latitud !== '' ? Number(draft.latitud) : null,
+        longitud: draft.longitud !== '' ? Number(draft.longitud) : null,
+        colaborador_id: draft.colaborador_id !== '' ? Number(draft.colaborador_id) : null,
+        fecha_programada: draft.fecha_programada,
+        hora_programada: draft.hora_programada,
+        frecuencia: draft.frecuencia,
+        notas: draft.notas,
+        send_notification: true
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Error HTTP ' + res.status);
+    }
+    window._opsDraftCollectionPoint = null;
+    closeCollectionPointModal();
+    await refreshTelemetryOpsView(false);
+    if (typeof showToast === 'function') {
+      showToast(`📍 Punto "${draft.nombre}" guardado y enviado a Reciminsa Field`, 'success');
+    }
+  } catch (err) {
+    if (typeof showToast === 'function') showToast('❌ Error guardando punto: ' + err.message, 'error');
+  }
+}
+
+async function notifyCollectionPointNow(pointId) {
+  try {
+    const res = await fetch(_opsApiEndpoint('/api/v1/ops/collection-points/notify'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: Number(pointId) })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Error');
+    await refreshTelemetryOpsView(false);
+    if (typeof showToast === 'function') {
+      showToast('🔔 Recordatorio enviado a Reciminsa Field', 'success');
+    }
+  } catch (err) {
+    if (typeof showToast === 'function') showToast('❌ No se pudo enviar recordatorio', 'error');
+  }
+}
+
+async function deleteCollectionPoint(pointId) {
+  const ok = typeof window.AppDialog !== 'undefined'
+    ? await window.AppDialog.confirm('¿Eliminar este punto de recolección?', 'Eliminar Punto')
+    : confirm('¿Eliminar este punto de recolección?');
+  if (!ok) return;
+  try {
+    const res = await fetch(_opsApiEndpoint('/api/v1/ops/collection-points/delete'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: Number(pointId) })
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    await refreshTelemetryOpsView(false);
+    if (typeof showToast === 'function') showToast('🗑️ Punto de recolección eliminado', 'info');
+  } catch (_) {
+    if (typeof showToast === 'function') showToast('❌ Error al eliminar punto', 'error');
   }
 }
 
 window.renderTelemetryOpsPage = renderTelemetryOpsPage;
 window.refreshTelemetryOpsView = refreshTelemetryOpsView;
-window.focusOpsMapOnDevice = focusOpsMapOnDevice;
+window.openCollectionPointModal = openCollectionPointModal;
+window.closeCollectionPointModal = closeCollectionPointModal;
+window.startOpsMapPickMode = startOpsMapPickMode;
+window.cancelOpsMapPickMode = cancelOpsMapPickMode;
+window.applyClientToCollectionPointModal = applyClientToCollectionPointModal;
+window.lookupCompanyForCollectionPoint = lookupCompanyForCollectionPoint;
+window.saveCollectionPointFromModal = saveCollectionPointFromModal;
+window.notifyCollectionPointNow = notifyCollectionPointNow;
+window.deleteCollectionPoint = deleteCollectionPoint;
+window.focusCollectionPointOnMap = focusCollectionPointOnMap;
+window.editCollectionPointById = editCollectionPointById;

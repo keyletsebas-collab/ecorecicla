@@ -340,10 +340,7 @@ function renderSettingsPage(container) {
         <h3 class="settings-section-title">${t('set.cache_title')}</h3>
         <div id="cache-breakdown">${t('set.gdrive_calculating')}</div>
         <div class="cache-btn-group" style="display:flex; flex-wrap:wrap; gap:8px;">
-          <button class="btn-secondary" onclick="handleClearCache('facturas')">${t('set.cache_invoices')}</button>
-          <button class="btn-secondary" onclick="handleClearCache('cotizaciones')">${t('set.cache_quotes')}</button>
-          <button class="btn-secondary" onclick="handleClearCache('despachos')">${t('set.cache_dispatches')}</button>
-          <button class="btn-secondary" onclick="handleClearCache('devoluciones')">${t('set.cache_returns')}</button>
+          <button class="btn-secondary" onclick="handleClearCache('facturas')">🗑️ Limpiar Bitácoras</button>
           <button class="btn-secondary" onclick="handleClearCache('finanzas')">${t('set.cache_finance')}</button>
           <button class="btn-danger" style="width:100%; justify-content:center; margin-top:4px;" onclick="handleClearCache('todo')">${t('set.cache_clear_all')}</button>
         </div>
@@ -2374,12 +2371,29 @@ async function autoFillSettingsCompanyDGII() {
   const data = await fetchDGIIData(val);
   if (data) {
     const nameEl = document.getElementById('set-company-name');
-    if (nameEl) {
+    if (nameEl && data.name) {
       nameEl.value = data.name;
       saveCompanyNameSetting(data.name);
     }
-    rncEl.value = val;
-    saveCompanyRNCSetting(val);
+    const cleanRnc = data.rnc || val;
+    rncEl.value = cleanRnc;
+    saveCompanyRNCSetting(cleanRnc);
+
+    const phoneEl = document.getElementById('set-company-phone');
+    if (phoneEl && data.phone && !phoneEl.value.trim()) {
+      phoneEl.value = data.phone;
+      saveSetting('companyPhone', data.phone);
+    }
+    const emailEl = document.getElementById('set-company-email');
+    if (emailEl && data.email && !emailEl.value.trim()) {
+      emailEl.value = data.email;
+      saveSetting('companyEmail', data.email);
+    }
+    const addrEl = document.getElementById('set-company-address');
+    if (addrEl && data.address && !addrEl.value.trim()) {
+      addrEl.value = data.address;
+      saveSetting('companyAddress', data.address);
+    }
   }
 }
 

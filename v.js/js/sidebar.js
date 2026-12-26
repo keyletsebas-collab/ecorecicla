@@ -55,7 +55,7 @@ function setActiveNav(pageName) {
     });
 
     // Auto-expand and highlight dropdown if active link is inside
-    const finanzasPages = ['nota_credito', 'nota_debito', 'ingresos', 'egresos', 'manejo_dgii'];
+    const finanzasPages = ['ingresos', 'egresos'];
     const dropdownFinanzas = document.getElementById('sidebar-dropdown-finanzas');
     const toggleFinanzas = document.getElementById('sidebar-dropdown-toggle-finanzas');
     if (dropdownFinanzas && toggleFinanzas) {

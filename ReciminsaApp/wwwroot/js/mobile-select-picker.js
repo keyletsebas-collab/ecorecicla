@@ -132,9 +132,12 @@
 
                 if (!opt.disabled) {
                     item.addEventListener('click', () => {
-                        select.value = opt.value;
-                        select.dispatchEvent(new Event('change', { bubbles: true }));
-                        select.dispatchEvent(new Event('input', { bubbles: true }));
+                        const liveSelect = (!select.isConnected && select.id)
+                            ? (document.getElementById(select.id) || select)
+                            : select;
+                        liveSelect.value = opt.value;
+                        liveSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                        liveSelect.dispatchEvent(new Event('input', { bubbles: true }));
                         closeActiveSheet();
                     });
                 }

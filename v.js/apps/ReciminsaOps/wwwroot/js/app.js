@@ -79,9 +79,6 @@ const PAGE_TITLE_KEYS = {
     historial: 'page.historial',
     bitacoras: 'page.bitacoras',
     telemetria: 'page.telemetria',
-    nota_credito: 'page.nota_credito',
-    nota_debito: 'page.nota_debito',
-    manejo_dgii: 'page.manejo_dgii',
     codigos: 'page.codigos',
     clientes: 'page.clientes',
     ingresos: 'page.ingresos',
@@ -117,8 +114,7 @@ function rerenderCurrentPage() {
     }
     const pageName = _currentPage;
     if (!pageName) return;
-    const realPageName = pageName === 'empresas' ? 'facturas' : pageName;
-    const target = document.getElementById(`page-${realPageName}`);
+    const target = document.getElementById(`page-${pageName}`);
     if (!target) return;
     const titleEl = document.getElementById('topbar-title');
     if (titleEl) titleEl.textContent = t(PAGE_TITLE_KEYS[pageName] || pageName);
@@ -126,9 +122,6 @@ function rerenderCurrentPage() {
         case 'historial': renderHistoryPage(target); break;
         case 'bitacoras': renderBitacorasPage(target); break;
         case 'telemetria': if (typeof renderTelemetryOpsPage === 'function') renderTelemetryOpsPage(target); break;
-        case 'nota_credito': if (typeof renderCreditNotesPage === 'function') renderCreditNotesPage(target); break;
-        case 'nota_debito': if (typeof renderDebitNotesPage === 'function') renderDebitNotesPage(target); break;
-        case 'manejo_dgii': if (typeof renderManejoDgiiPage === 'function') renderManejoDgiiPage(target); break;
         case 'empresas': renderClientesPage(target, true); break;
         case 'codigos': renderCodigosPage(target); break;
         case 'clientes': renderClientesPage(target); break;
@@ -143,8 +136,8 @@ function rerenderCurrentPage() {
 
 // ---- Navigation ----
 function navigate(pageName, subTab = null) {
-    // En la versión v.js (Reciminsa Ops) el módulo de Facturas se elimina por especificación
-    if (pageName === 'facturas') {
+    // En la versión v.js (Reciminsa Ops) toda la zona de facturación fiscal (Facturas, NC, ND, DGII) está deshabilitada
+    if (['facturas', 'nota_credito', 'nota_debito', 'manejo_dgii'].includes(pageName)) {
         pageName = 'bitacoras';
     }
 
@@ -177,9 +170,7 @@ function navigate(pageName, subTab = null) {
     document.querySelectorAll('.page').forEach(p => p.classList.add('hidden'));
 
     // Show target page
-    // Note: 'empresas' uses the 'facturas' page container
-    const realPageName = pageName === 'empresas' ? 'facturas' : pageName;
-    const target = document.getElementById(`page-${realPageName}`);
+    const target = document.getElementById(`page-${pageName}`);
     if (!target) return;
     target.classList.remove('hidden');
 
@@ -201,9 +192,6 @@ function navigate(pageName, subTab = null) {
         case 'historial': renderHistoryPage(target); break;
         case 'bitacoras': renderBitacorasPage(target); break;
         case 'telemetria': if (typeof renderTelemetryOpsPage === 'function') renderTelemetryOpsPage(target); break;
-        case 'nota_credito': if (typeof renderCreditNotesPage === 'function') renderCreditNotesPage(target); break;
-        case 'nota_debito': if (typeof renderDebitNotesPage === 'function') renderDebitNotesPage(target); break;
-        case 'manejo_dgii': if (typeof renderManejoDgiiPage === 'function') renderManejoDgiiPage(target); break;
         case 'empresas': renderClientesPage(target, true); break;
         case 'codigos': renderCodigosPage(target); break;
         case 'clientes': renderClientesPage(target); break;
@@ -260,7 +248,7 @@ function initApp(user) {
     try {
         const urlParams = new URLSearchParams(window.location.search);
         const pageParam = urlParams.get('page');
-        if (pageParam && document.getElementById(`page-${pageParam === 'empresas' ? 'facturas' : pageParam}`)) {
+        if (pageParam && document.getElementById(`page-${pageParam}`)) {
             defaultPage = pageParam;
         }
     } catch (_) {}

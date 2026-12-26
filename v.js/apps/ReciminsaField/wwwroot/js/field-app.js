@@ -1,20 +1,22 @@
 /* ============================================================================
-   FIELD-APP.JS – Cliente Operativo Móvil Reciminsa Field (Versión 2.0 Producción)
-   - Application ID: do.reciminsa.field (Keystore independiente: reciminsa-field-release.jks)
-   - CERO conexión a Supabase (sin SDK, sin URLs, sin credenciales de BD).
-   - Cabeceras únicas estándar: X-Api-Key y X-Android-Id (Sección 2.2.4 y Sección 6).
-   - Persistencia cifrada local: EncryptedSharedPreferences vía AndroidFieldBridge.
-   - Sincronización diferencial de catálogos (last_sync_at) ocultando bajas (activo: false).
-   - Telemetría 10s (0.1 Hz), filtro Null Island (0,0) e imprecisión > 150m, y cierre
-     explícito de turno POST /api/v1/telemetry/shift-end ("Fuera de turno").
-   - Cola Offline-First idempotente en lotes de hasta 50 registros (synced_uuids /
-     duplicates_ignored) y auto-revocación inmediata ante 403 DEVICE_REVOKED.
+   FIELD-APP.JS – Cliente Operativo Móvil Reciminsa Field (Versión 2.1 Producción)
+   - Application ID: do.reciminsa.field (CERO conexión a Supabase)
+   - Cabeceras únicas estándar: X-Api-Key y X-Android-Id
+   - Telemetría 10s (0.1 Hz) SOLO con coordenadas GPS reales (CERO coordenadas falsas por defecto)
+   - Captura de Bitácoras con múltiples unidades (kg, lb, ton, u, sacos, pacas, m³, L)
+     y soporte para materiales nuevos no existentes en catálogo
+   - Captura de Egresos en Ruta (INSERT-Only + Cola Offline-First con UUID v4)
+   - Puntos de Recolección enviados desde Ops + motor de notificaciones locales/Android
+   - Consulta RNC / Empresa vía API Ops (/api/v1/company/lookup)
    ============================================================================ */
 
 const STORAGE_KEYS = {
   STATE: 'recim_field_vjs_device_state',
   CATALOGS: 'recim_field_vjs_catalogs',
   QUEUE: 'recim_field_vjs_offline_queue',
+  EXPENSE_QUEUE: 'recim_field_vjs_expense_queue',
+  POINTS: 'recim_field_vjs_collection_points',
+  NOTIFIED: 'recim_field_vjs_notified_keys',
   HW_ID: 'recim_field_vjs_android_id',
   SHIFT_ACTIVE: 'recim_field_vjs_shift_active'
 };
@@ -23,13 +25,15 @@ const MAX_BATCH_SIZE = 50;
 
 let _telemetryTimer = null;
 let _queueWorkerTimer = null;
+let _pointsSyncTimer = null;
+let _pointsNotifyTimer = null;
 let _geoWatchId = null;
 let _wakeLockSentinel = null;
-let _initialFallbackTelemetryTimer = null;
 let _dispatchedRealFix = false;
 let _hasValidRecentFix = false;
 let _lastValidFixMs = 0;
-let _fieldSyncAbortController = null;
+let _fieldSyncInFlight = null;
+let _activeCollectionPoint = null;
 
 function resolveFieldApiBase(state) {
   const isNativeShell =
@@ -47,18 +51,19 @@ function resolveFieldApiBase(state) {
   }
   return (state && state.api_base ? String(state.api_base) : 'https://reciminsa-ops-api.onrender.com').trim().replace(/\/+$/, '');
 }
+window.resolveFieldApiBase = resolveFieldApiBase;
 
+// Nunca inicializar con coordenadas sintéticas (evita líneas fantasma en el mapa de Ops)
 let _lastPosition = {
-  latitude: 18.486058,
-  longitude: -69.931212,
+  latitude: null,
+  longitude: null,
   speed: 0,
-  accuracy: 4.8,
+  accuracy: null,
   is_mock: false,
   gps_enabled: true
 };
 let _batteryLevel = 100;
 
-// Generador UUID v4 criptográfico (Sección 5.3.7: client_record_uuid único en teléfono)
 function generateUuidV4() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -79,16 +84,68 @@ function escapeFieldHtml(val) {
     .replace(/'/g, '&#39;');
 }
 
+function haversineMetersField(lat1, lon1, lat2, lon2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 function showFieldToast(msg) {
   const el = document.getElementById('field-toast');
   if (!el) return;
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(el._hideTimeout);
-  el._hideTimeout = setTimeout(() => el.classList.add('hidden'), 3400);
+  el._hideTimeout = setTimeout(() => el.classList.add('hidden'), 3600);
 }
 
-// Extracción de Settings.Secure.ANDROID_ID y Modelo del Dispositivo (Sección 2.1.2)
+function deliverFieldSystemNotification(title, body) {
+  // 1. Notificación nativa Android (MAUI NotificationInterface)
+  try {
+    if (window.AndroidNative && typeof window.AndroidNative.ShowNotification === 'function') {
+      window.AndroidNative.ShowNotification(String(title || 'Reciminsa Field'), String(body || ''));
+    }
+  } catch (_) {}
+
+  // 2. Web Notification API (si el usuario concedió permiso)
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification(String(title || 'Reciminsa Field'), { body: String(body || '') });
+    }
+  } catch (_) {}
+
+  // 3. Banner visible dentro de la app
+  const banner = document.getElementById('field-due-alert-banner');
+  const txt = document.getElementById('field-due-alert-text');
+  if (banner && txt) {
+    txt.innerHTML = `<strong>🔔 ${escapeFieldHtml(title)}</strong><div style="margin-top:2px;">${escapeFieldHtml(body)}</div>`;
+    banner.classList.remove('hidden');
+  }
+}
+
+function dismissFieldAlertBanner() {
+  const banner = document.getElementById('field-due-alert-banner');
+  if (banner) banner.classList.add('hidden');
+}
+
+function switchFieldTab(tabName) {
+  ['bitacora', 'egresos', 'puntos'].forEach((t) => {
+    const panel = document.getElementById(`field-tab-${t}`);
+    const btn = document.getElementById(`field-tab-btn-${t}`);
+    if (panel) panel.classList.toggle('hidden', t !== tabName);
+    if (btn) btn.classList.toggle('active', t === tabName);
+  });
+  if (tabName === 'puntos') {
+    renderFieldCollectionPoints();
+  }
+}
+
 function getHardwareTelemetry() {
   let androidId = null;
   let deviceModel = 'Android Field Terminal';
@@ -122,7 +179,6 @@ function getHardwareTelemetry() {
   return { androidId, deviceModel };
 }
 
-// Sección 2.1.5: Persistencia Cifrada Local en EncryptedSharedPreferences (Keystore de Android)
 function getDeviceState() {
   try {
     if (window.AndroidFieldBridge && typeof window.AndroidFieldBridge.loadSecureCredentials === 'function') {
@@ -172,7 +228,31 @@ function saveLocalCatalogs(catalogs) {
   localStorage.setItem(STORAGE_KEYS.CATALOGS, JSON.stringify(catalogs));
 }
 
-// Fusión diferencial de catálogos preservando referencias históricas y actualizando "activo": false (Sección 2.2)
+function getLocalCollectionPoints() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEYS.POINTS) || '[]');
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveLocalCollectionPoints(points) {
+  localStorage.setItem(STORAGE_KEYS.POINTS, JSON.stringify(Array.isArray(points) ? points : []));
+}
+
+function getNotifiedKeysSet() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFIED) || '[]'));
+  } catch (_) {
+    return new Set();
+  }
+}
+
+function saveNotifiedKeysSet(setObj) {
+  const arr = Array.from(setObj).slice(-200);
+  localStorage.setItem(STORAGE_KEYS.NOTIFIED, JSON.stringify(arr));
+}
+
 function mergeCatalogsIntoLocalCache(incomingMats, incomingClients, serverTimeIso, isDifferential) {
   const current = getLocalCatalogs();
 
@@ -219,11 +299,22 @@ function saveOfflineQueue(queue) {
   localStorage.setItem(STORAGE_KEYS.QUEUE, JSON.stringify(queue));
 }
 
+function getOfflineExpenseQueue() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEYS.EXPENSE_QUEUE) || '[]');
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveOfflineExpenseQueue(queue) {
+  localStorage.setItem(STORAGE_KEYS.EXPENSE_QUEUE, JSON.stringify(queue));
+}
+
 function isWorkShiftActive() {
   return localStorage.getItem(STORAGE_KEYS.SHIFT_ACTIVE) !== 'false';
 }
 
-// Sección 2.2.4 y Sección 6.10: Estándar Único de Cabeceras de Autenticación (X-Api-Key y X-Android-Id)
 function getAuthHeaders(state) {
   return {
     'Content-Type': 'application/json',
@@ -232,7 +323,6 @@ function getAuthHeaders(state) {
   };
 }
 
-// Sección 5.3.9: Sincronización Reactiva de Identidad (nombre_empleado en cualquier respuesta 200 OK)
 function applyReactiveEmployeeIdentity(data) {
   if (!data || typeof data !== 'object') return;
   const state = getDeviceState();
@@ -242,10 +332,7 @@ function applyReactiveEmployeeIdentity(data) {
   const reportedName = data.nombre_empleado || (data.colaborador && data.colaborador.nombre);
   if (reportedName && reportedName !== state.nombre_empleado) {
     state.nombre_empleado = reportedName;
-    state.colaborador = {
-      ...(state.colaborador || {}),
-      nombre: reportedName
-    };
+    state.colaborador = { ...(state.colaborador || {}), nombre: reportedName };
     updated = true;
   }
 
@@ -267,7 +354,6 @@ function applyReactiveEmployeeIdentity(data) {
   }
 }
 
-// Sección 6.12: Auto-desvinculación obligatoria ante 403 { "code": "DEVICE_REVOKED" }
 function handleRevokedDeviceLockout(errData = {}) {
   stopAllFieldBackgroundServices();
   clearDeviceCredentials();
@@ -289,18 +375,10 @@ function handleRevokedDeviceLockout(errData = {}) {
 }
 
 function stopAllFieldBackgroundServices() {
-  if (_initialFallbackTelemetryTimer) {
-    clearTimeout(_initialFallbackTelemetryTimer);
-    _initialFallbackTelemetryTimer = null;
-  }
-  if (_telemetryTimer) {
-    clearInterval(_telemetryTimer);
-    _telemetryTimer = null;
-  }
-  if (_queueWorkerTimer) {
-    clearInterval(_queueWorkerTimer);
-    _queueWorkerTimer = null;
-  }
+  if (_telemetryTimer) { clearInterval(_telemetryTimer); _telemetryTimer = null; }
+  if (_queueWorkerTimer) { clearInterval(_queueWorkerTimer); _queueWorkerTimer = null; }
+  if (_pointsSyncTimer) { clearInterval(_pointsSyncTimer); _pointsSyncTimer = null; }
+  if (_pointsNotifyTimer) { clearInterval(_pointsNotifyTimer); _pointsNotifyTimer = null; }
   if (_geoWatchId !== null && 'geolocation' in navigator) {
     try { navigator.geolocation.clearWatch(_geoWatchId); } catch (_) {}
     _geoWatchId = null;
@@ -316,7 +394,6 @@ function stopAllFieldBackgroundServices() {
   } catch (_) {}
 }
 
-// Lectura de nivel de batería (Sección 3.1)
 async function initBatteryMonitor() {
   try {
     if (navigator.getBattery) {
@@ -332,7 +409,6 @@ async function initBatteryMonitor() {
   } catch (_) {}
 }
 
-// Permisos nativos de ubicación, Foreground Service y exclusión Doze Mode (Sección 3.1)
 async function requestPermissionsAndWakeLock() {
   try {
     if (window.AndroidFieldBridge) {
@@ -346,6 +422,9 @@ async function requestPermissionsAndWakeLock() {
         window.AndroidFieldBridge.startTelemetryService();
       }
     }
+    if ('Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
     if ('wakeLock' in navigator && document.visibilityState === 'visible') {
       _wakeLockSentinel = await navigator.wakeLock.request('screen');
     }
@@ -353,7 +432,7 @@ async function requestPermissionsAndWakeLock() {
 }
 
 // ============================================================================
-// 1. VINCULACIÓN POR CÓDIGO (POST /api/v1/device/pair - Sección 2.1)
+// 1. VINCULACIÓN POR CÓDIGO (POST /api/v1/device/pair)
 // ============================================================================
 async function handleDevicePairing(e) {
   e.preventDefault();
@@ -377,9 +456,7 @@ async function handleDevicePairing(e) {
   try {
     const res = await fetch(`${apiBase}/api/v1/device/pair`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         pairing_code: pairingCode,
         android_id: androidId,
@@ -395,7 +472,6 @@ async function handleDevicePairing(e) {
       return;
     }
 
-    // Sección 2.1.5: Guardar api_key, colaborador_id, nombre_empleado y empresa_id en EncryptedSharedPreferences
     const nombreEmpleado = data.nombre_empleado || (data.colaborador && data.colaborador.nombre) || 'Colaborador de Campo';
     const colaboradorId = data.colaborador_id || (data.colaborador && data.colaborador.id) || 0;
     const empresaId = data.empresa_id || (data.colaborador && data.colaborador.empresa_id) || 1;
@@ -420,9 +496,11 @@ async function handleDevicePairing(e) {
     saveDeviceState(state);
     localStorage.setItem(STORAGE_KEYS.SHIFT_ACTIVE, 'true');
 
-    // Guardar catálogos iniciales devueltos en /device/pair (Sección 2.1.4.e)
     if (Array.isArray(data.materiales) || Array.isArray(data.clientes)) {
       mergeCatalogsIntoLocalCache(data.materiales || [], data.clientes || [], data.server_time, false);
+    }
+    if (Array.isArray(data.puntos_recoleccion)) {
+      saveLocalCollectionPoints(data.puntos_recoleccion);
     }
 
     showFieldToast(`✅ Vinculado a ${nombreEmpleado}`);
@@ -435,73 +513,87 @@ async function handleDevicePairing(e) {
 }
 
 // ============================================================================
-// 2. SINCRONIZACIÓN DE CATÁLOGOS (POST /api/v1/auth/sync - Sección 2.2)
+// 2. SINCRONIZACIÓN DE CATÁLOGOS Y PUNTOS DE RECOLECCIÓN (POST /api/v1/auth/sync)
 // ============================================================================
 async function syncFieldCatalogs(manual = false) {
   const state = getDeviceState();
   if (!state || !state.api_key || !state.android_id) return;
   if (!navigator.onLine) {
     populateFieldSelects();
+    renderFieldCollectionPoints();
     if (manual) showFieldToast('📴 Modo Offline: Usando catálogos en caché local');
     return;
   }
 
-  const apiBase = resolveFieldApiBase(state);
-  const localCats = getLocalCatalogs();
-  const hasLocalCatalogs = Array.isArray(localCats.materiales) && localCats.materiales.length > 0 && Array.isArray(localCats.clientes) && localCats.clientes.length > 0;
-  // En pulsación manual o sin catálogos locales solicitamos listado completo (last_sync_at: null); en automático usamos sincronización diferencial
-  const lastSyncAt = (manual || !hasLocalCatalogs) ? null : (localCats.last_sync_at || null);
-
-  if (_fieldSyncAbortController) {
-    try { _fieldSyncAbortController.abort(); } catch (_) {}
+  if (_fieldSyncInFlight) {
+    try { await _fieldSyncInFlight; } catch (_) {}
+    if (!manual) return;
   }
-  _fieldSyncAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
 
-  try {
-    const res = await fetch(`${apiBase}/api/v1/auth/sync`, {
-      method: 'POST',
-      headers: getAuthHeaders(state),
-      body: JSON.stringify({ last_sync_at: lastSyncAt }),
-      signal: _fieldSyncAbortController ? _fieldSyncAbortController.signal : undefined
-    });
+  const runSync = async () => {
+    const freshState = getDeviceState();
+    if (!freshState || !freshState.api_key || !freshState.android_id) return;
+    const apiBase = resolveFieldApiBase(freshState);
+    const localCats = getLocalCatalogs();
+    const hasLocalCatalogs = Array.isArray(localCats.materiales) && localCats.materiales.length > 0 && Array.isArray(localCats.clientes) && localCats.clientes.length > 0;
+    const lastSyncAt = (manual || !hasLocalCatalogs) ? null : (localCats.last_sync_at || null);
 
-    if (res.status === 403) {
-      const errData = await res.json().catch(() => ({}));
-      if (errData.code === 'DEVICE_REVOKED') {
-        handleRevokedDeviceLockout(errData);
+    try {
+      const res = await fetch(`${apiBase}/api/v1/auth/sync`, {
+        method: 'POST',
+        headers: getAuthHeaders(freshState),
+        body: JSON.stringify({ last_sync_at: lastSyncAt })
+      });
+
+      if (res.status === 403) {
+        const errData = await res.json().catch(() => ({}));
+        if (errData.code === 'DEVICE_REVOKED') {
+          handleRevokedDeviceLockout(errData);
+          return;
+        }
+      }
+      if (res.status === 401) {
+        const errData = await res.json().catch(() => ({}));
+        showFieldToast('⛔ ' + (errData.error || 'Sesión no autorizada'));
         return;
       }
-    }
-    if (res.status === 401) {
-      const errData = await res.json().catch(() => ({}));
-      showFieldToast('⛔ ' + (errData.error || 'Sesión no autorizada'));
-      return;
-    }
 
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
 
-    applyReactiveEmployeeIdentity(data);
+      applyReactiveEmployeeIdentity(data);
 
-    const updatedCatalogs = mergeCatalogsIntoLocalCache(
-      data.materiales,
-      data.clientes,
-      data.server_time,
-      Boolean(lastSyncAt)
-    );
-    populateFieldSelects();
+      const updatedCatalogs = mergeCatalogsIntoLocalCache(
+        data.materiales,
+        data.clientes,
+        data.server_time,
+        Boolean(lastSyncAt)
+      );
+      if (Array.isArray(data.puntos_recoleccion)) {
+        saveLocalCollectionPoints(data.puntos_recoleccion);
+      }
 
-    if (manual) {
-      const activeMats = updatedCatalogs.materiales.filter((m) => m.activo !== false).length;
-      const activeClis = updatedCatalogs.clientes.filter((c) => c.activo !== false).length;
-      showFieldToast(`🔄 Catálogos sincronizados (${activeMats} mat. / ${activeClis} clientes activos)`);
+      populateFieldSelects();
+      renderFieldCollectionPoints();
+      checkCollectionPointNotifications();
+
+      if (manual) {
+        const activeMats = updatedCatalogs.materiales.filter((m) => m.activo !== false).length;
+        const activeClis = updatedCatalogs.clientes.filter((c) => c.activo !== false).length;
+        const pts = getLocalCollectionPoints().filter((p) => p.estado !== 'COMPLETADO').length;
+        showFieldToast(`🔄 Sincronizado (${activeMats} mat · ${activeClis} cli · ${pts} puntos)`);
+      }
+    } catch (_) {
+      populateFieldSelects();
+      renderFieldCollectionPoints();
+      if (manual) {
+        showFieldToast('📴 Modo Offline: Usando catálogos en caché local');
+      }
     }
-  } catch (_) {
-    populateFieldSelects();
-    if (manual) {
-      showFieldToast('📴 Modo Offline: Usando catálogos en caché local');
-    }
-  }
+  };
+
+  _fieldSyncInFlight = runSync().finally(() => { _fieldSyncInFlight = null; });
+  return _fieldSyncInFlight;
 }
 
 function populateFieldSelects() {
@@ -509,33 +601,57 @@ function populateFieldSelects() {
   const matSelect = document.getElementById('field-material-select');
   const cliSelect = document.getElementById('field-cliente-select');
 
-  // Sección 2.2: Ocultar de los selectores cualquier cliente o material dado de baja (activo: false) sin borrar historial
   const activeMats = (materiales || []).filter((m) => m && m.activo !== false);
   const activeClients = (clientes || []).filter((c) => c && c.activo !== false);
 
   if (matSelect) {
+    const prevVal = matSelect.value;
     matSelect.innerHTML =
       `<option value="">-- Seleccionar Material --</option>` +
-      activeMats.map((m) => `<option value="${Number(m.id) || 0}" data-nombre="${escapeFieldHtml(m.nombre)}">${escapeFieldHtml(m.nombre)} (${escapeFieldHtml(m.unidad_medida || 'kg')})</option>`).join('');
+      activeMats.map((m) => `<option value="${Number(m.id) || 0}" data-nombre="${escapeFieldHtml(m.nombre)}" data-unidad="${escapeFieldHtml(m.unidad_medida || 'kg')}">${escapeFieldHtml(m.nombre)} (${escapeFieldHtml(m.unidad_medida || 'kg')})</option>`).join('') +
+      `<option value="__CUSTOM__">➕ Otro / Material nuevo (escribir nombre)...</option>`;
+    if (prevVal && Array.from(matSelect.options).some((o) => o.value === prevVal)) {
+      matSelect.value = prevVal;
+    }
+    handleFieldMaterialSelectChange();
   }
 
   if (cliSelect) {
+    const prevCli = cliSelect.value;
     let opts = `<option value="">-- Seleccionar Cliente / Punto --</option>`;
     opts += activeClients.map(
       (c) => `<option value="${Number(c.id) || 0}" data-nombre="${escapeFieldHtml(c.nombre_comercial)}">${escapeFieldHtml(c.nombre_comercial)}${c.rnc_cedula ? ' (' + escapeFieldHtml(c.rnc_cedula) + ')' : ''}</option>`
     ).join('');
     cliSelect.innerHTML = opts;
+    if (prevCli && Array.from(cliSelect.options).some((o) => o.value === prevCli)) {
+      cliSelect.value = prevCli;
+    }
+  }
+}
+
+function handleFieldMaterialSelectChange() {
+  const matSelect = document.getElementById('field-material-select');
+  const customGroup = document.getElementById('field-custom-material-group');
+  const customInput = document.getElementById('field-custom-material-input');
+  const unitSelect = document.getElementById('field-unidad-select');
+  if (!matSelect) return;
+
+  const isCustom = matSelect.value === '__CUSTOM__';
+  if (customGroup) customGroup.classList.toggle('hidden', !isCustom);
+  if (customInput) customInput.required = isCustom;
+
+  if (!isCustom && unitSelect && matSelect.selectedIndex > 0) {
+    const defaultUnit = matSelect.options[matSelect.selectedIndex]?.getAttribute('data-unidad');
+    if (defaultUnit && Array.from(unitSelect.options).some((o) => o.value === defaultUnit)) {
+      unitSelect.value = defaultUnit;
+    }
   }
 }
 
 // ============================================================================
-// 3. TELEMETRÍA CADA 10 SEGUNDOS (0.1 Hz), FILTROS SATELITALES Y CIERRE DE TURNO
+// 3. TELEMETRÍA GPS REAL (CERO COORDENADAS FALSAS POR DEFECTO)
 // ============================================================================
 function startTelemetryEngine() {
-  if (_initialFallbackTelemetryTimer) {
-    clearTimeout(_initialFallbackTelemetryTimer);
-    _initialFallbackTelemetryTimer = null;
-  }
   if (_telemetryTimer) clearInterval(_telemetryTimer);
   if (_geoWatchId !== null && 'geolocation' in navigator) {
     try { navigator.geolocation.clearWatch(_geoWatchId); } catch (_) {}
@@ -550,12 +666,10 @@ function startTelemetryEngine() {
       ? +(pos.coords.accuracy).toFixed(2)
       : 4.8;
 
-    // Filtro Satelital 1 (Sección 3.1): Descartar lecturas nulas (0.0, 0.0) (Null Island) o accuracy <= 0
     if ((Math.abs(lat) < 0.000001 && Math.abs(lng) < 0.000001) || acc <= 0) {
       return;
     }
 
-    // Filtro Satelital 2 (Sección 3.1): Descartar radio de imprecisión accuracy > 150m si existe lectura reciente válida (< 5 min)
     const nowMs = Date.now();
     if (acc > 150 && _hasValidRecentFix && (nowMs - _lastValidFixMs) < 5 * 60 * 1000) {
       return;
@@ -563,7 +677,9 @@ function startTelemetryEngine() {
 
     const prevLat = _lastPosition.latitude;
     const prevLng = _lastPosition.longitude;
-    const movedSignificantly = Math.abs(lat - prevLat) > 0.0001 || Math.abs(lng - prevLng) > 0.0001;
+    const movedSignificantly =
+      prevLat === null || prevLng === null ||
+      Math.abs(lat - prevLat) > 0.0001 || Math.abs(lng - prevLng) > 0.0001;
 
     _hasValidRecentFix = true;
     _lastValidFixMs = nowMs;
@@ -579,13 +695,10 @@ function startTelemetryEngine() {
       gps_enabled: true
     };
     updateGpsUiBanner();
+    checkCollectionPointNotifications();
 
     if (!_dispatchedRealFix || movedSignificantly) {
       _dispatchedRealFix = true;
-      if (_initialFallbackTelemetryTimer) {
-        clearTimeout(_initialFallbackTelemetryTimer);
-        _initialFallbackTelemetryTimer = null;
-      }
       if (isWorkShiftActive()) {
         dispatchTelemetryPacket();
       }
@@ -597,41 +710,25 @@ function startTelemetryEngine() {
       _lastPosition.gps_enabled = false;
       updateGpsUiBanner();
     }
-    if (_initialFallbackTelemetryTimer) {
-      clearTimeout(_initialFallbackTelemetryTimer);
-      _initialFallbackTelemetryTimer = null;
-      if (isWorkShiftActive()) {
-        dispatchTelemetryPacket();
-      }
-    }
   };
 
   if ('geolocation' in navigator) {
     try {
       navigator.geolocation.getCurrentPosition(
         handleGeoSuccess,
-        () => {},
-        { enableHighAccuracy: true, maximumAge: 5000, timeout: 4000 }
+        handleGeoError,
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
       );
       _geoWatchId = navigator.geolocation.watchPosition(
         handleGeoSuccess,
         handleGeoError,
-        { enableHighAccuracy: true, maximumAge: 5000, timeout: 8000 }
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 12000 }
       );
     } catch (_) {}
   }
 
-  if (isWorkShiftActive()) {
-    // Espera breve (~600ms) para priorizar la lectura real de navigator.geolocation antes del primer ping
-    _initialFallbackTelemetryTimer = setTimeout(() => {
-      _initialFallbackTelemetryTimer = null;
-      if (isWorkShiftActive() && !_dispatchedRealFix) {
-        dispatchTelemetryPacket();
-      }
-    }, 'geolocation' in navigator ? 600 : 0);
-  }
   _telemetryTimer = setInterval(() => {
-    if (isWorkShiftActive()) {
+    if (isWorkShiftActive() && _hasValidRecentFix) {
       dispatchTelemetryPacket();
     }
   }, 10000);
@@ -641,7 +738,11 @@ function updateGpsUiBanner() {
   const coordsEl = document.getElementById('op-gps-coords');
   const statusEl = document.getElementById('op-gps-status');
   if (coordsEl) {
-    coordsEl.textContent = `${Number(_lastPosition.latitude).toFixed(5)}, ${Number(_lastPosition.longitude).toFixed(5)} (±${_lastPosition.accuracy}m)`;
+    if (_hasValidRecentFix && _lastPosition.latitude !== null && _lastPosition.longitude !== null) {
+      coordsEl.textContent = `${Number(_lastPosition.latitude).toFixed(5)}, ${Number(_lastPosition.longitude).toFixed(5)} (±${_lastPosition.accuracy}m)`;
+    } else {
+      coordsEl.textContent = _lastPosition.gps_enabled === false ? 'GPS desactivado / sin permiso' : 'Esperando señal GPS real...';
+    }
   }
   if (statusEl) {
     if (!isWorkShiftActive()) {
@@ -653,6 +754,9 @@ function updateGpsUiBanner() {
     } else if (_lastPosition.gps_enabled === false) {
       statusEl.textContent = '⚠️ Sensor GPS Apagado';
       statusEl.style.color = '#f59e0b';
+    } else if (!_hasValidRecentFix) {
+      statusEl.textContent = '📡 Buscando señal GPS...';
+      statusEl.style.color = '#fbbf24';
     } else {
       statusEl.textContent = '🛰️ Ruta Activa (10s / 0.1 Hz)';
       statusEl.style.color = '#10b981';
@@ -664,12 +768,18 @@ async function dispatchTelemetryPacket() {
   const state = getDeviceState();
   if (!state || !state.api_key || !isWorkShiftActive()) return;
 
+  // Nunca transmitir coordenadas falsas antes de recibir una fijación GPS real
+  if (!_hasValidRecentFix || _lastPosition.latitude === null || _lastPosition.longitude === null) {
+    return;
+  }
+
   const lat = Number(_lastPosition.latitude);
   const lng = Number(_lastPosition.longitude);
   const accuracy = Number(_lastPosition.accuracy) > 0 ? Number(_lastPosition.accuracy) : 4.8;
 
-  // Nunca enviar Null Island (0.0, 0.0)
-  if (Math.abs(lat) < 0.000001 && Math.abs(lng) < 0.000001) return;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (Math.abs(lat) < 0.000001 && Math.abs(lng) < 0.000001)) {
+    return;
+  }
 
   let isMock = Boolean(_lastPosition.is_mock);
   try {
@@ -719,16 +829,18 @@ async function notifyShiftEndToBackend() {
   const state = getDeviceState();
   if (!state || !state.api_key) return;
 
+  const body = { timestamp_gps: new Date().toISOString() };
+  if (_hasValidRecentFix && _lastPosition.latitude !== null && _lastPosition.longitude !== null) {
+    body.latitude = _lastPosition.latitude;
+    body.longitude = _lastPosition.longitude;
+  }
+
   try {
     const apiBase = resolveFieldApiBase(state);
     const res = await fetch(`${apiBase}/api/v1/telemetry/shift-end`, {
       method: 'POST',
       headers: getAuthHeaders(state),
-      body: JSON.stringify({
-        latitude: _lastPosition.latitude,
-        longitude: _lastPosition.longitude,
-        timestamp_gps: new Date().toISOString()
-      })
+      body: JSON.stringify(body)
     });
 
     if (res.status === 403) {
@@ -751,7 +863,13 @@ function forceTelemetryPing() {
     showFieldToast('ℹ️ Inicia tu jornada para transmitir ubicación en ruta');
     return;
   }
-  dispatchTelemetryPacket();
+  if (_hasValidRecentFix) {
+    dispatchTelemetryPacket();
+    showFieldToast('📡 Coordenada GPS enviada a Reciminsa Ops');
+  } else {
+    showFieldToast('📡 Buscando señal GPS real...');
+  }
+
   if ('geolocation' in navigator) {
     try {
       navigator.geolocation.getCurrentPosition(
@@ -760,7 +878,11 @@ function forceTelemetryPing() {
           const lng = Number(pos.coords.longitude);
           const acc = pos.coords.accuracy !== null && !isNaN(pos.coords.accuracy) ? +(pos.coords.accuracy).toFixed(2) : 4.8;
           if (!((Math.abs(lat) < 0.000001 && Math.abs(lng) < 0.000001) || acc <= 0)) {
-            const changed = Math.abs(lat - _lastPosition.latitude) > 0.00001 || Math.abs(lng - _lastPosition.longitude) > 0.00001;
+            const changed =
+              !_hasValidRecentFix ||
+              _lastPosition.latitude === null ||
+              Math.abs(lat - _lastPosition.latitude) > 0.00001 ||
+              Math.abs(lng - _lastPosition.longitude) > 0.00001;
             _lastPosition = {
               latitude: lat,
               longitude: lng,
@@ -772,15 +894,20 @@ function forceTelemetryPing() {
             _hasValidRecentFix = true;
             _lastValidFixMs = Date.now();
             updateGpsUiBanner();
-            if (changed) dispatchTelemetryPacket();
+            if (changed) {
+              dispatchTelemetryPacket();
+              showFieldToast('📡 Coordenada GPS real enviada a Reciminsa Ops');
+            }
           }
         },
-        () => {},
-        { enableHighAccuracy: true, maximumAge: 0, timeout: 3000 }
+        () => {
+          // Si la sesión fue revocada y el GPS aún no fijaba, validar contra /auth/sync
+          if (!_hasValidRecentFix) syncFieldCatalogs(false);
+        },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 5000 }
       );
     } catch (_) {}
   }
-  showFieldToast('📡 Coordenada GPS enviada a Reciminsa Ops');
 }
 
 function applyShiftUiState() {
@@ -823,7 +950,7 @@ async function toggleWorkShift() {
       }
     } catch (_) {}
     syncFieldCatalogs(false);
-    dispatchTelemetryPacket();
+    if (_hasValidRecentFix) dispatchTelemetryPacket();
     showFieldToast('🟢 Jornada iniciada: enviando ubicación cada 10s');
   } else {
     try {
@@ -837,44 +964,62 @@ async function toggleWorkShift() {
 }
 
 // ============================================================================
-// 4. CAPTURA DE BITÁCORA Y COLA OFFLINE-FIRST EN LOTES DE 50 (Sección 5)
+// 4. CAPTURA DE BITÁCORA (Unidades múltiples + Material nuevo)
 // ============================================================================
+function convertQtyToKg(qty, unit) {
+  const u = String(unit || 'kg').toLowerCase();
+  if (u === 'lb') return +(qty * 0.45359237).toFixed(2);
+  if (u === 'ton') return +(qty * 1000).toFixed(2);
+  return +qty.toFixed(2);
+}
+
 async function handleFieldBitacoraSubmit(e) {
   e.preventDefault();
   const cliSelect = document.getElementById('field-cliente-select');
   const matSelect = document.getElementById('field-material-select');
+  const customMatInput = document.getElementById('field-custom-material-input');
   const pesoInput = document.getElementById('field-peso-input');
+  const unitSelect = document.getElementById('field-unidad-select');
   const notasInput = document.getElementById('field-notas-input');
 
   const clienteId = Number(cliSelect.value);
-  const clienteNombre = cliSelect.options[cliSelect.selectedIndex]?.getAttribute('data-nombre') || 'Cliente';
-  const materialId = Number(matSelect.value);
-  const materialNombre = matSelect.options[matSelect.selectedIndex]?.getAttribute('data-nombre') || 'Material';
-  const pesoKg = parseFloat(pesoInput.value);
+  const clienteNombre = _activeCollectionPoint?.nombre || cliSelect.options[cliSelect.selectedIndex]?.getAttribute('data-nombre') || 'Cliente';
+  const isCustomMaterial = matSelect.value === '__CUSTOM__';
+  const materialId = isCustomMaterial ? null : Number(matSelect.value);
+  const customMatName = isCustomMaterial ? (customMatInput?.value || '').trim() : '';
+  const materialNombre = isCustomMaterial
+    ? customMatName
+    : (matSelect.options[matSelect.selectedIndex]?.getAttribute('data-nombre') || 'Material');
+  const cantidad = parseFloat(pesoInput.value);
+  const unidad = (unitSelect && unitSelect.value) || 'kg';
+  const pesoKg = convertQtyToKg(cantidad, unidad);
   const notas = (notasInput.value || '').trim();
 
-  if (!clienteId || !materialId || isNaN(pesoKg) || pesoKg <= 0) {
-    showFieldToast('⚠️ Selecciona cliente, material y un peso mayor a 0 kg');
+  if (!clienteId || (!materialId && !customMatName) || isNaN(cantidad) || cantidad <= 0) {
+    showFieldToast('⚠️ Selecciona cliente, material (o escribe uno nuevo) y una cantidad mayor a 0');
     return;
   }
 
-  // Sección 3.1 y 5: Bloquear subida de nuevas bitácoras si se detecta Mock GPS
   if (_lastPosition.is_mock === true) {
     showFieldToast('🚨 Bloqueado: Desactiva el simulador de GPS (Mock Locations) para registrar bitácoras');
     return;
   }
 
-  // Sección 5.3.7: Persistencia local inmediata con client_record_uuid (UUID v4) e is_synced = false
   const record = {
     client_record_uuid: generateUuidV4(),
     cliente_origen_id: clienteId,
     cliente_nombre: clienteNombre,
-    material_id: materialId,
+    material_id: isCustomMaterial ? '__CUSTOM__' : materialId,
     material_nombre: materialNombre,
-    peso_kg: +pesoKg.toFixed(2),
-    latitud_captura: _lastPosition.latitude,
-    longitud_captura: _lastPosition.longitude,
-    precision_gps: _lastPosition.accuracy,
+    material_nombre_custom: isCustomMaterial ? customMatName : '',
+    es_material_nuevo: isCustomMaterial,
+    cantidad: +cantidad.toFixed(2),
+    unidad_medida: unidad,
+    peso_kg: pesoKg,
+    punto_recoleccion_id: _activeCollectionPoint ? _activeCollectionPoint.id : null,
+    latitud_captura: _hasValidRecentFix ? _lastPosition.latitude : null,
+    longitud_captura: _hasValidRecentFix ? _lastPosition.longitude : null,
+    precision_gps: _hasValidRecentFix ? _lastPosition.accuracy : null,
     notas,
     timestamp_captura: new Date().toISOString(),
     is_synced: false,
@@ -888,6 +1033,8 @@ async function handleFieldBitacoraSubmit(e) {
 
   pesoInput.value = '';
   notasInput.value = '';
+  if (customMatInput) customMatInput.value = '';
+  clearActiveCollectionPoint();
   renderOfflineQueueList();
 
   await flushOfflineBitacoraQueue(false);
@@ -901,7 +1048,7 @@ async function flushOfflineBitacoraQueue(manual = false) {
   const pending = queue.filter((item) => item.is_synced === false && !item.sync_rejected_reason);
 
   if (pending.length === 0) {
-    if (manual) showFieldToast('✅ Cola sincronizada: no hay pesajes pendientes');
+    if (manual) showFieldToast('✅ Cola de bitácoras sincronizada');
     return;
   }
 
@@ -913,13 +1060,17 @@ async function flushOfflineBitacoraQueue(manual = false) {
   let totalSyncedCount = 0;
 
   try {
-    // Sección 5.3.8: Envío en lotes de hasta 50 registros con confirmación individual por UUID
     for (let offset = 0; offset < pending.length; offset += MAX_BATCH_SIZE) {
       const batch = pending.slice(offset, offset + MAX_BATCH_SIZE).map((item) => ({
         client_record_uuid: item.client_record_uuid,
         cliente_origen_id: item.cliente_origen_id,
+        cliente_nombre_custom: item.punto_recoleccion_id ? item.cliente_nombre : undefined,
         material_id: item.material_id,
+        material_nombre_custom: item.material_nombre_custom || undefined,
+        cantidad: item.cantidad ?? item.peso_kg,
+        unidad: item.unidad_medida || 'kg',
         peso_kg: item.peso_kg,
+        punto_recoleccion_id: item.punto_recoleccion_id || undefined,
         latitud_captura: item.latitud_captura,
         longitud_captura: item.longitud_captura,
         precision_gps: item.precision_gps,
@@ -978,7 +1129,8 @@ async function flushOfflineBitacoraQueue(manual = false) {
 
     renderOfflineQueueList();
     if (totalSyncedCount > 0) {
-      showFieldToast(`📤 ${totalSyncedCount} pesaje(s) sincronizado(s) con Reciminsa Ops`);
+      showFieldToast(`📤 ${totalSyncedCount} recogida(s) sincronizada(s) con Reciminsa Ops`);
+      syncFieldCatalogs(false);
     }
   } catch (_) {
     renderOfflineQueueList();
@@ -988,22 +1140,158 @@ async function flushOfflineBitacoraQueue(manual = false) {
   }
 }
 
+// ============================================================================
+// 5. EGRESOS EN RUTA (INSERT-Only + Cola Offline-First)
+// ============================================================================
+async function handleFieldEgresoSubmit(e) {
+  e.preventDefault();
+  const catEl = document.getElementById('field-egreso-categoria');
+  const conEl = document.getElementById('field-egreso-concepto');
+  const monEl = document.getElementById('field-egreso-monto');
+  const metEl = document.getElementById('field-egreso-metodo');
+  const notEl = document.getElementById('field-egreso-notas');
+
+  const categoria = (catEl?.value || 'Transporte').trim();
+  const concepto = (conEl?.value || '').trim();
+  const monto = parseFloat(monEl?.value);
+  const metodoPago = (metEl?.value || 'Efectivo').trim();
+  const notas = (notEl?.value || '').trim();
+
+  if (!concepto || isNaN(monto) || monto <= 0) {
+    showFieldToast('⚠️ Ingresa concepto y un monto mayor a 0');
+    return;
+  }
+
+  if (_lastPosition.is_mock === true) {
+    showFieldToast('🚨 Bloqueado: Desactiva Mock GPS para registrar egresos');
+    return;
+  }
+
+  const record = {
+    client_record_uuid: generateUuidV4(),
+    categoria,
+    concepto,
+    monto: +monto.toFixed(2),
+    metodo_pago: metodoPago,
+    notas,
+    fecha: new Date().toISOString().slice(0, 10),
+    latitud_captura: _hasValidRecentFix ? _lastPosition.latitude : null,
+    longitud_captura: _hasValidRecentFix ? _lastPosition.longitude : null,
+    timestamp_captura: new Date().toISOString(),
+    is_synced: false,
+    sincronizado_at: null,
+    sync_rejected_reason: null
+  };
+
+  const q = getOfflineExpenseQueue();
+  q.unshift(record);
+  saveOfflineExpenseQueue(q);
+
+  if (conEl) conEl.value = '';
+  if (monEl) monEl.value = '';
+  if (notEl) notEl.value = '';
+  renderOfflineQueueList();
+
+  await flushOfflineExpenseQueue(false);
+}
+
+async function flushOfflineExpenseQueue(manual = false) {
+  const state = getDeviceState();
+  if (!state || !state.api_key) return;
+
+  const queue = getOfflineExpenseQueue();
+  const pending = queue.filter((item) => item.is_synced === false && !item.sync_rejected_reason);
+  if (pending.length === 0) return;
+
+  if (!navigator.onLine) {
+    if (manual) showFieldToast('📴 Sin señal: egresos guardados en cola offline');
+    return;
+  }
+
+  let syncedCount = 0;
+  try {
+    for (let offset = 0; offset < pending.length; offset += MAX_BATCH_SIZE) {
+      const batch = pending.slice(offset, offset + MAX_BATCH_SIZE).map((item) => ({
+        client_record_uuid: item.client_record_uuid,
+        categoria: item.categoria,
+        concepto: item.concepto,
+        monto: item.monto,
+        metodo_pago: item.metodo_pago,
+        notas: item.notas,
+        fecha: item.fecha,
+        latitud_captura: item.latitud_captura,
+        longitud_captura: item.longitud_captura,
+        timestamp_captura: item.timestamp_captura
+      }));
+
+      const apiBase = resolveFieldApiBase(state);
+      const res = await fetch(`${apiBase}/api/v1/egreso/entry`, {
+        method: 'POST',
+        headers: getAuthHeaders(state),
+        body: JSON.stringify({ entries: batch })
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 403 && data.code === 'DEVICE_REVOKED') {
+        handleRevokedDeviceLockout(data);
+        return;
+      }
+      if (!res.ok) {
+        showFieldToast('⚠️ ' + (data.error || 'Egreso guardado en cola local'));
+        break;
+      }
+
+      applyReactiveEmployeeIdentity(data);
+      const syncedAt = data.sincronizado_at || new Date().toISOString();
+      const okSet = new Set([
+        ...(Array.isArray(data.synced_uuids) ? data.synced_uuids : []),
+        ...(Array.isArray(data.duplicates_ignored) ? data.duplicates_ignored : [])
+      ]);
+
+      queue.forEach((item) => {
+        if (okSet.has(item.client_record_uuid)) {
+          item.is_synced = true;
+          item.sincronizado_at = item.sincronizado_at || syncedAt;
+          syncedCount++;
+        }
+      });
+      saveOfflineExpenseQueue(queue);
+    }
+
+    renderOfflineQueueList();
+    if (syncedCount > 0) {
+      showFieldToast(`💸 ${syncedCount} egreso(s) enviado(s) a Reciminsa Ops`);
+    }
+  } catch (_) {
+    renderOfflineQueueList();
+  }
+}
+
+async function flushAllOfflineQueues(manual = false) {
+  await flushOfflineBitacoraQueue(manual);
+  await flushOfflineExpenseQueue(manual);
+}
+
 function renderOfflineQueueList() {
   const listEl = document.getElementById('field-local-queue-list');
   if (!listEl) return;
 
-  const queue = getOfflineQueue();
-  if (queue.length === 0) {
+  const bitItems = getOfflineQueue().map((x) => ({ ...x, _kind: 'bitacora' }));
+  const expItems = getOfflineExpenseQueue().map((x) => ({ ...x, _kind: 'egreso' }));
+  const merged = [...bitItems, ...expItems].sort((a, b) =>
+    String(b.timestamp_captura || '').localeCompare(String(a.timestamp_captura || ''))
+  );
+
+  if (merged.length === 0) {
     listEl.innerHTML = `
       <div style="padding:14px; text-align:center; color:var(--text-muted); font-size:0.78rem;">
-        Aún no se han capturado pesajes en este dispositivo.
+        Aún no se han capturado recogidas ni egresos en este dispositivo.
       </div>
     `;
     return;
   }
 
-  // Modo INSERT-Only estricto (Sección 5.1): Sin botones de editar ni eliminar en campo
-  listEl.innerHTML = queue.slice(0, 15).map((item) => {
+  listEl.innerHTML = merged.slice(0, 20).map((item) => {
     let badgeHtml = `<span class="pill-badge pill-badge--amber">⏳ is_synced: 0</span>`;
     if (item.is_synced) {
       badgeHtml = `<span class="pill-badge pill-badge--green">✅ is_synced: 1</span>`;
@@ -1011,15 +1299,35 @@ function renderOfflineQueueList() {
       badgeHtml = `<span class="pill-badge" style="background:rgba(239,68,68,0.18); color:#f87171;">⛔ ${escapeFieldHtml(item.sync_rejected_reason)}</span>`;
     }
 
+    const safeUuid = escapeFieldHtml(String(item.client_record_uuid || '').slice(0, 12));
+
+    if (item._kind === 'egreso') {
+      return `
+        <div class="queue-item" style="border-color:rgba(245,158,11,0.3);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+            <strong style="min-width:0; flex:1 1 160px; color:#fbbf24;">💸 ${escapeFieldHtml(item.concepto)} — RD$ ${Number(item.monto || 0).toFixed(2)}</strong>
+            ${badgeHtml}
+          </div>
+          <div style="color:var(--text-secondary); font-size:0.75rem;">
+            🏷️ ${escapeFieldHtml(item.categoria)} &bull; 💳 ${escapeFieldHtml(item.metodo_pago || 'Efectivo')}${item.notas ? ' &bull; 📝 ' + escapeFieldHtml(item.notas) : ''}
+          </div>
+          <div style="color:var(--text-muted); font-size:0.7rem; margin-top:4px; font-family:monospace;">
+            UUID: ${safeUuid}... | Captura: ${escapeFieldHtml(new Date(item.timestamp_captura).toLocaleTimeString())}
+          </div>
+        </div>
+      `;
+    }
+
     const safeMat = escapeFieldHtml(item.material_nombre || 'Material');
     const safeCli = escapeFieldHtml(item.cliente_nombre || 'Cliente');
     const safeNotas = item.notas ? ` &bull; 📝 ${escapeFieldHtml(item.notas)}` : '';
-    const safeUuid = escapeFieldHtml(String(item.client_record_uuid || '').slice(0, 12));
+    const qtyVal = Number(item.cantidad ?? item.peso_kg ?? 0).toFixed(2);
+    const unitStr = escapeFieldHtml(item.unidad_medida || 'kg');
 
     return `
       <div class="queue-item">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
-          <strong style="min-width:0; flex:1 1 160px;">♻️ ${safeMat} — ${Number(item.peso_kg).toFixed(2)} kg</strong>
+          <strong style="min-width:0; flex:1 1 160px;">♻️ ${safeMat}${item.es_material_nuevo ? ' 🆕' : ''} — ${qtyVal} ${unitStr}</strong>
           ${badgeHtml}
         </div>
         <div style="color:var(--text-secondary); font-size:0.75rem;">
@@ -1032,6 +1340,254 @@ function renderOfflineQueueList() {
       </div>
     `;
   }).join('');
+}
+
+// ============================================================================
+// 6. PUNTOS DE RECOLECCIÓN ASIGNADOS + MOTOR DE NOTIFICACIONES
+// ============================================================================
+function renderFieldCollectionPoints() {
+  const listEl = document.getElementById('field-collection-points-list');
+  const badgeEl = document.getElementById('field-points-tab-badge');
+  const points = getLocalCollectionPoints();
+  const pendingCount = points.filter((p) => p.estado !== 'COMPLETADO').length;
+
+  if (badgeEl) {
+    badgeEl.textContent = String(pendingCount);
+    badgeEl.classList.toggle('hidden', pendingCount === 0);
+  }
+
+  if (!listEl) return;
+  if (points.length === 0) {
+    listEl.innerHTML = `
+      <div style="padding:14px; text-align:center; color:var(--text-muted); font-size:0.78rem; border:1px dashed var(--border); border-radius:10px;">
+        No tienes puntos de recolección asignados todavía.<br>
+        Cuando administración guarde puntos en <strong>Reciminsa Ops</strong>, aparecerán aquí automáticamente con alertas.
+      </div>
+    `;
+    return;
+  }
+
+  listEl.innerHTML = points.map((pt) => {
+    const isDone = pt.estado === 'COMPLETADO';
+    const hasCoords = Number.isFinite(Number(pt.latitud)) && Number.isFinite(Number(pt.longitud)) && pt.latitud !== null;
+    let distLabel = '';
+    if (hasCoords && _hasValidRecentFix && _lastPosition.latitude !== null) {
+      const m = haversineMetersField(_lastPosition.latitude, _lastPosition.longitude, Number(pt.latitud), Number(pt.longitud));
+      distLabel = m < 1000 ? `${Math.round(m)} m de ti` : `${(m / 1000).toFixed(1)} km de ti`;
+    }
+    const sched = [pt.fecha_programada, pt.hora_programada].filter(Boolean).join(' · ') || 'Sin horario fijo';
+    const navUrl = hasCoords
+      ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(pt.latitud + ',' + pt.longitud)}`
+      : (pt.direccion ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(pt.direccion + ' Republica Dominicana')}` : '');
+
+    return `
+      <div class="field-point-card ${isDone ? 'field-point-card--done' : ''}">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:5px;">
+          <strong style="font-size:0.88rem; color:var(--text);">📍 ${escapeFieldHtml(pt.nombre)}</strong>
+          <span class="pill-badge ${isDone ? 'pill-badge--green' : 'pill-badge--amber'}">${isDone ? '✅ Listo' : '⏳ Pendiente'}</span>
+        </div>
+        ${pt.direccion ? `<div style="color:var(--text-secondary); margin-bottom:4px;">🏠 ${escapeFieldHtml(pt.direccion)}</div>` : ''}
+        <div style="color:var(--text-muted); font-size:0.74rem; margin-bottom:8px;">
+          ⏰ ${escapeFieldHtml(sched)} (${escapeFieldHtml(pt.frecuencia || 'UNICA')})
+          ${distLabel ? ` &bull; 📏 <strong>${escapeFieldHtml(distLabel)}</strong>` : ''}
+          ${pt.telefono ? `<br>📞 ${escapeFieldHtml(pt.telefono)}` : ''}
+          ${pt.notas ? `<br>📝 ${escapeFieldHtml(pt.notas)}` : ''}
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          ${navUrl ? `<button type="button" class="btn-field-secondary" onclick="openExternalNavigation('${escapeFieldHtml(navUrl)}')">🗺️ Navegar</button>` : ''}
+          <button type="button" class="btn-field-secondary" style="border-color:rgba(16,185,129,0.5); color:#34d399;" onclick="startPickupAtPoint(${Number(pt.id)})">⚖️ Recoger Aquí</button>
+          ${!isDone ? `<button type="button" class="btn-field-secondary" onclick="markCollectionPointComplete(${Number(pt.id)})">✅ Completar</button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function openExternalNavigation(url) {
+  try {
+    if (window.AndroidNative && typeof window.AndroidNative.OpenUrl === 'function') {
+      window.AndroidNative.OpenUrl(url);
+      return;
+    }
+  } catch (_) {}
+  window.open(url, '_blank');
+}
+
+function startPickupAtPoint(pointId) {
+  const pt = getLocalCollectionPoints().find((p) => Number(p.id) === Number(pointId));
+  if (!pt) return;
+  _activeCollectionPoint = pt;
+
+  const pill = document.getElementById('field-active-point-pill');
+  const lbl = document.getElementById('field-active-point-label');
+  if (pill && lbl) {
+    lbl.textContent = `📍 Punto: ${pt.nombre}${pt.hora_programada ? ' (' + pt.hora_programada + ')' : ''}`;
+    pill.classList.remove('hidden');
+  }
+
+  const cliSelect = document.getElementById('field-cliente-select');
+  if (cliSelect) {
+    const matchOpt = Array.from(cliSelect.options).find(
+      (o) => Number(o.value) === Number(pt.cliente_id) ||
+        (o.getAttribute('data-nombre') || '').toLowerCase() === String(pt.nombre || '').toLowerCase()
+    );
+    if (matchOpt) {
+      cliSelect.value = matchOpt.value;
+    } else if (cliSelect.options.length > 1) {
+      cliSelect.selectedIndex = 1;
+    }
+  }
+
+  const notasEl = document.getElementById('field-notas-input');
+  if (notasEl && !notasEl.value.trim() && pt.direccion) {
+    notasEl.value = `Recogida en ${pt.nombre} (${pt.direccion})`;
+  }
+
+  switchFieldTab('bitacora');
+  showFieldToast(`📍 Punto "${pt.nombre}" cargado en Bitácora`);
+}
+
+function clearActiveCollectionPoint() {
+  _activeCollectionPoint = null;
+  const pill = document.getElementById('field-active-point-pill');
+  if (pill) pill.classList.add('hidden');
+}
+
+async function markCollectionPointComplete(pointId) {
+  const state = getDeviceState();
+  if (!state || !state.api_key) return;
+  try {
+    const apiBase = resolveFieldApiBase(state);
+    const res = await fetch(`${apiBase}/api/v1/collection-points/complete`, {
+      method: 'POST',
+      headers: getAuthHeaders(state),
+      body: JSON.stringify({ id: Number(pointId) })
+    });
+    if (res.status === 403) {
+      const errData = await res.json().catch(() => ({}));
+      if (errData.code === 'DEVICE_REVOKED') { handleRevokedDeviceLockout(errData); return; }
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const pts = getLocalCollectionPoints();
+    pts.forEach((p) => { if (Number(p.id) === Number(pointId)) p.estado = 'COMPLETADO'; });
+    saveLocalCollectionPoints(pts);
+    renderFieldCollectionPoints();
+    showFieldToast('✅ Punto de recolección marcado como completado');
+  } catch (_) {
+    showFieldToast('⚠️ Sin señal para marcar completado ahora');
+  }
+}
+
+function checkCollectionPointNotifications() {
+  const points = getLocalCollectionPoints();
+  if (!Array.isArray(points) || points.length === 0) return;
+
+  const notified = getNotifiedKeysSet();
+  let changed = false;
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+
+  points.forEach((pt) => {
+    if (!pt || pt.estado === 'COMPLETADO') return;
+
+    // 1. Notificación inmediata enviada desde Ops (nuevo punto o botón "🔔 Notificar Field")
+    if (pt.notify_ping_at) {
+      const pingKey = `ping:${pt.id}:${pt.notify_ping_at}`;
+      if (!notified.has(pingKey)) {
+        notified.add(pingKey);
+        changed = true;
+        deliverFieldSystemNotification(
+          `📍 Recogida Asignada: ${pt.nombre}`,
+          pt.notify_message || `${pt.direccion || 'Punto de recolección'}${pt.hora_programada ? ' · Hora: ' + pt.hora_programada : ''}`
+        );
+      }
+    }
+
+    // 2. Notificación programada por horario (15 min antes hasta 2h después)
+    if (pt.hora_programada && /^\d{2}:\d{2}/.test(pt.hora_programada)) {
+      const dueToday = pt.frecuencia === 'DIARIA' || pt.frecuencia === 'SEMANAL' || !pt.fecha_programada || pt.fecha_programada === todayStr;
+      if (dueToday) {
+        const [hh, mm] = pt.hora_programada.split(':').map(Number);
+        const schedMins = hh * 60 + mm;
+        const diff = nowMins - schedMins; // -15..+120 min
+        if (diff >= -15 && diff <= 120) {
+          const schedKey = `sched:${pt.id}:${todayStr}`;
+          if (!notified.has(schedKey)) {
+            notified.add(schedKey);
+            changed = true;
+            deliverFieldSystemNotification(
+              `⏰ Hora de Recogida: ${pt.nombre}`,
+              `Programado para las ${pt.hora_programada}${pt.direccion ? ' en ' + pt.direccion : ''}`
+            );
+          }
+        }
+      }
+    }
+
+    // 3. Alerta de proximidad GPS (<= 250 metros del punto pendiente)
+    if (_hasValidRecentFix && _lastPosition.latitude !== null && pt.latitud !== null && pt.longitud !== null) {
+      const distM = haversineMetersField(_lastPosition.latitude, _lastPosition.longitude, Number(pt.latitud), Number(pt.longitud));
+      if (distM <= 250) {
+        const proxKey = `prox:${pt.id}:${todayStr}`;
+        if (!notified.has(proxKey)) {
+          notified.add(proxKey);
+          changed = true;
+          deliverFieldSystemNotification(
+            `🚛 Llegaste al Punto: ${pt.nombre}`,
+            `Estás a ${Math.round(distM)}m. Abre Puntos para registrar la recogida.`
+          );
+        }
+      }
+    }
+  });
+
+  if (changed) saveNotifiedKeysSet(notified);
+}
+
+// ============================================================================
+// 7. CONSULTA EMPRESA / RNC DESDE FIELD (Vía Gateway Ops, CERO Supabase)
+// ============================================================================
+async function lookupCompanyInField() {
+  const input = document.getElementById('field-company-lookup-input');
+  const box = document.getElementById('field-company-lookup-result');
+  const q = (input?.value || '').trim();
+  if (!q) {
+    showFieldToast('⚠️ Ingresa un RNC o nombre de empresa');
+    return;
+  }
+  const state = getDeviceState();
+  const apiBase = resolveFieldApiBase(state);
+  if (box) {
+    box.classList.remove('hidden');
+    box.innerHTML = `<div class="field-lookup-result">🔍 Consultando DGII y mapa RD...</div>`;
+  }
+  try {
+    const res = await fetch(`${apiBase}/api/v1/company/lookup?q=${encodeURIComponent(q)}`);
+    const data = await res.json();
+    if (!data || !data.found) {
+      if (box) box.innerHTML = `<div class="field-lookup-result" style="border-color:rgba(245,158,11,0.4);">⚠️ No se encontraron resultados para "${escapeFieldHtml(q)}".</div>`;
+      return;
+    }
+    const navUrl = (data.lat && data.lng)
+      ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(data.lat + ',' + data.lng)}`
+      : (data.address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(data.address)}` : '');
+
+    if (box) {
+      box.innerHTML = `
+        <div class="field-lookup-result">
+          <div style="font-weight:800; color:#34d399; font-size:0.86rem;">🏢 ${escapeFieldHtml(data.name || data.tradeName)}</div>
+          ${data.rnc ? `<div><strong>RNC:</strong> ${escapeFieldHtml(data.formattedRnc || data.rnc)} (${escapeFieldHtml(data.status || 'ACTIVO')})</div>` : ''}
+          <div><strong>Dirección:</strong> ${escapeFieldHtml(data.address || 'No publicada en mapa')}</div>
+          <div><strong>Teléfono:</strong> ${escapeFieldHtml(data.phone || 'No publicado')}</div>
+          <div><strong>Correo:</strong> ${escapeFieldHtml(data.email || 'No publicado')}</div>
+          ${navUrl ? `<div style="margin-top:8px;"><button type="button" class="btn-field-secondary" onclick="openExternalNavigation('${escapeFieldHtml(navUrl)}')">🗺️ Abrir en Google Maps</button></div>` : ''}
+        </div>
+      `;
+    }
+  } catch (_) {
+    if (box) box.innerHTML = `<div class="field-lookup-result" style="border-color:rgba(239,68,68,0.4);">❌ Error de red consultando empresa.</div>`;
+  }
 }
 
 // ============================================================================
@@ -1048,96 +1604,116 @@ function bootOperationScreen(options = {}) {
   document.getElementById('op-colab-name').textContent = displayName;
 
   const empEl = document.getElementById('op-empresa-name');
-  if (empEl) {
-    empEl.textContent = (state.colaborador && state.colaborador.empresa_nombre) || `Empresa #${state.empresa_id || 1}`;
+  if (empEl && state.colaborador && state.colaborador.empresa_nombre) {
+    empEl.textContent = state.colaborador.empresa_nombre;
   }
-  document.getElementById('op-android-id').textContent = `ANDROID_ID: ${state.android_id}`;
 
-  populateFieldSelects();
-  renderOfflineQueueList();
+  document.getElementById('op-android-id').textContent = `ID: ${state.android_id}`;
+
   applyShiftUiState();
-  requestPermissionsAndWakeLock();
+  populateFieldSelects();
+  renderFieldCollectionPoints();
+  renderOfflineQueueList();
   initBatteryMonitor();
+  requestPermissionsAndWakeLock();
 
-  // Sección 2.2: Sincronizar catálogos e identidad en cada apertura de la app con red disponible
-  if (!options.skipInitialSync && navigator.onLine) {
+  if (!options.skipInitialSync) {
     syncFieldCatalogs(false);
+  } else {
+    checkCollectionPointNotifications();
   }
-
-  // Iniciar motor de telemetría de 10 segundos (0.1 Hz)
   startTelemetryEngine();
+  flushAllOfflineQueues(false);
 
-  // Worker de resiliencia Offline-First (NET_CAPABILITY_INTERNET, lotes de hasta 50)
   if (_queueWorkerTimer) clearInterval(_queueWorkerTimer);
   _queueWorkerTimer = setInterval(() => {
-    if (navigator.onLine) flushOfflineBitacoraQueue(false);
-  }, 8000);
+    if (navigator.onLine) {
+      flushAllOfflineQueues(false);
+    }
+  }, 15000);
+
+  if (_pointsSyncTimer) clearInterval(_pointsSyncTimer);
+  _pointsSyncTimer = setInterval(() => {
+    if (navigator.onLine) {
+      syncFieldCatalogs(false);
+    }
+  }, 45000);
+
+  if (_pointsNotifyTimer) clearInterval(_pointsNotifyTimer);
+  _pointsNotifyTimer = setInterval(() => {
+    checkCollectionPointNotifications();
+  }, 30000);
 }
 
-function updateNetworkStatusBadge() {
+function updateNetworkBadge() {
   const badge = document.getElementById('field-net-badge');
   if (!badge) return;
   if (navigator.onLine) {
-    badge.className = 'pill-badge pill-badge--green';
     badge.textContent = '🌐 En línea';
-    flushOfflineBitacoraQueue(false);
+    badge.className = 'pill-badge pill-badge--green';
+    flushAllOfflineQueues(false);
   } else {
+    badge.textContent = '📴 Offline (SQLite)';
     badge.className = 'pill-badge pill-badge--amber';
-    badge.textContent = '📴 Offline (Cola SQLite)';
   }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
   const { androidId, deviceModel } = getHardwareTelemetry();
   const hwIdEl = document.getElementById('hw-android-id');
-  const hwModelEl = document.getElementById('hw-device-model');
-  const apiBaseInput = document.getElementById('input-api-base');
+  const hwModEl = document.getElementById('hw-device-model');
+  const apiInput = document.getElementById('input-api-base');
 
   if (hwIdEl) hwIdEl.textContent = androidId;
-  if (hwModelEl) hwModelEl.textContent = deviceModel;
-  if (apiBaseInput) {
-    const isNativeShell =
-      window.location.hostname === '0.0.0.1' ||
-      window.location.hostname === '0.0.0.0' ||
-      window.location.protocol === 'file:' ||
-      window.location.protocol === 'capacitor:';
-    apiBaseInput.value = isNativeShell ? 'https://reciminsa-ops-api.onrender.com' : window.location.origin;
+  if (hwModEl) hwModEl.textContent = deviceModel;
+  if (apiInput) {
+    apiInput.value = resolveFieldApiBase(null);
   }
 
-  // Atajo oculto solo para soporte TI: 5 toques rápidos al ícono superior muestra/oculta la URL de API
+  // Gesto oculto para Soporte TI: 5 toques en el logo para mostrar/ocultar URL API
   const brandBadge = document.querySelector('.field-brand-badge');
-  const apiUrlGroup = document.getElementById('field-api-url-group');
-  if (brandBadge && apiUrlGroup) {
+  if (brandBadge) {
     let tapCount = 0;
-    let tapTimer = null;
+    let tapResetTimer = null;
     brandBadge.addEventListener('click', () => {
       tapCount++;
-      clearTimeout(tapTimer);
+      clearTimeout(tapResetTimer);
+      tapResetTimer = setTimeout(() => { tapCount = 0; }, 2000);
       if (tapCount >= 5) {
         tapCount = 0;
-        apiUrlGroup.classList.toggle('hidden');
-        showFieldToast(apiUrlGroup.classList.contains('hidden') ? '🔒 Modo usuario restaurado' : '🛠️ Modo soporte TI: URL API visible');
-      } else {
-        tapTimer = setTimeout(() => { tapCount = 0; }, 1500);
+        const grp = document.getElementById('field-api-url-group');
+        if (grp) {
+          grp.classList.toggle('hidden');
+          showFieldToast(grp.classList.contains('hidden') ? '🔒 URL de API oculta' : '🛠️ Modo Soporte TI: URL de API visible');
+        }
       }
     });
   }
 
-  window.addEventListener('online', updateNetworkStatusBadge);
-  window.addEventListener('offline', updateNetworkStatusBadge);
-  window.addEventListener('pagehide', () => {
-    if (_fieldSyncAbortController) {
-      try { _fieldSyncAbortController.abort(); } catch (_) {}
-    }
-  });
-  updateNetworkStatusBadge();
+  window.addEventListener('online', updateNetworkBadge);
+  window.addEventListener('offline', updateNetworkBadge);
+  updateNetworkBadge();
 
   const existingState = getDeviceState();
   if (existingState && existingState.api_key) {
     bootOperationScreen();
   }
-
-  if ('serviceWorker' in navigator && window.location.hostname !== '0.0.0.1' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-    navigator.serviceWorker.register('service-worker.js').catch(() => {});
-  }
 });
+
+window.handleDevicePairing = handleDevicePairing;
+window.syncFieldCatalogs = syncFieldCatalogs;
+window.forceTelemetryPing = forceTelemetryPing;
+window.toggleWorkShift = toggleWorkShift;
+window.handleFieldBitacoraSubmit = handleFieldBitacoraSubmit;
+window.flushOfflineBitacoraQueue = flushOfflineBitacoraQueue;
+window.handleFieldEgresoSubmit = handleFieldEgresoSubmit;
+window.flushOfflineExpenseQueue = flushOfflineExpenseQueue;
+window.flushAllOfflineQueues = flushAllOfflineQueues;
+window.handleFieldMaterialSelectChange = handleFieldMaterialSelectChange;
+window.switchFieldTab = switchFieldTab;
+window.dismissFieldAlertBanner = dismissFieldAlertBanner;
+window.openExternalNavigation = openExternalNavigation;
+window.startPickupAtPoint = startPickupAtPoint;
+window.clearActiveCollectionPoint = clearActiveCollectionPoint;
+window.markCollectionPointComplete = markCollectionPointComplete;
+window.lookupCompanyInField = lookupCompanyInField;

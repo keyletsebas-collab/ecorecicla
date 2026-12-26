@@ -232,6 +232,22 @@ function renderEgresosPage(container) {
       </div>
     </div>
 
+    <!-- Bandeja de Egresos en Ruta enviados desde Reciminsa Field -->
+    <div class="card card--elevated" style="margin-bottom:18px; border:1px solid rgba(239,68,68,0.28);">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <h3 style="margin:0; font-size:0.98rem;">📥 Egresos Reportados en Ruta (Reciminsa Field)</h3>
+          <span id="ops-field-egresos-badge" style="background:rgba(16,185,129,0.2); color:#10b981; font-size:0.74rem; font-weight:800; padding:3px 9px; border-radius:99px;">0 pendientes</span>
+        </div>
+        <button type="button" class="btn-secondary" onclick="fetchFieldEgresosForOpsPanel(true)" style="font-size:0.8rem; padding:6px 12px;">
+          🔄 Actualizar Bandeja Field
+        </button>
+      </div>
+      <div id="ops-field-egresos-wrap" style="font-size:0.84rem; color:var(--clr-text-muted);">
+        Consultando egresos de campo...
+      </div>
+    </div>
+
     <div class="finance-grid">
       <!-- Form -->
       <div class="card card--elevated" style="min-width:0;">
@@ -282,7 +298,117 @@ function renderEgresosPage(container) {
       </div>
     </div>
   `;
+  setTimeout(() => fetchFieldEgresosForOpsPanel(false), 60);
 }
+
+let _pendingFieldEgresos = [];
+
+function _opsFinApi(p) {
+  return typeof window.getOpsApiUrl === 'function' ? window.getOpsApiUrl(p) : p;
+}
+
+function _opsFinDbId() {
+  try {
+    const s = JSON.parse(localStorage.getItem('recim_session') || '{}');
+    if (s.familyId) return `family_${s.familyId}`;
+    return s.accountId || 'default';
+  } catch (_) {
+    return 'default';
+  }
+}
+
+async function fetchFieldEgresosForOpsPanel(showToastFeedback = false) {
+  const wrap = document.getElementById('ops-field-egresos-wrap');
+  const badge = document.getElementById('ops-field-egresos-badge');
+  if (!wrap) return;
+  try {
+    const res = await fetch(_opsFinApi(`/api/v1/ops/fleet?db_id=${encodeURIComponent(_opsFinDbId())}`));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const all = Array.isArray(data.egresos_campo) ? data.egresos_campo : [];
+    _pendingFieldEgresos = all.filter(e => e.estado_aprobacion !== 'ACEPTADA' && e.estado_registro !== 'ANULADO');
+    if (badge) {
+      badge.textContent = `${_pendingFieldEgresos.length} pendiente${_pendingFieldEgresos.length === 1 ? '' : 's'}`;
+      badge.style.background = _pendingFieldEgresos.length > 0 ? '#f59e0b' : 'rgba(16,185,129,0.2)';
+      badge.style.color = _pendingFieldEgresos.length > 0 ? '#0a0f1d' : '#10b981';
+    }
+    if (showToastFeedback) {
+      showToast(`🔄 Bandeja de egresos de campo actualizada (${_pendingFieldEgresos.length} pendientes)`, 'info');
+    }
+    if (_pendingFieldEgresos.length === 0) {
+      wrap.innerHTML = `<div style="padding:12px; text-align:center; background:var(--clr-surface-2); border-radius:8px; border:1px dashed var(--clr-border);">✅ No hay egresos de ruta pendientes de aprobación.</div>`;
+      return;
+    }
+    const esc = (v) => typeof escapeHtml === 'function' ? escapeHtml(v) : String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    wrap.innerHTML = `
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        ${_pendingFieldEgresos.map(e => `
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:10px 12px; border-radius:8px; background:var(--clr-surface-3); border:1px solid var(--clr-border);">
+            <div style="flex:1 1 220px; min-width:0;">
+              <div style="font-weight:700; color:var(--clr-text);">💸 ${esc(e.concepto)} <span style="color:#f87171;">(${formatMoney(e.monto)})</span></div>
+              <div style="font-size:0.76rem; color:var(--clr-text-muted);">
+                👷 ${esc(e.colaborador_nombre || 'Chofer')} &bull; 🏷️ ${esc(e.categoria || 'Transporte')} &bull; 💳 ${esc(e.metodo_pago || 'Efectivo')} &bull; 📅 ${esc(e.fecha || '')}
+                ${e.notas ? ` &bull; 📝 ${esc(e.notas)}` : ''}
+              </div>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" onclick="acceptFieldEgreso(${Number(e.id)})" style="background:#10b981; color:#06130d; border:none; border-radius:6px; padding:6px 10px; font-size:0.78rem; font-weight:800; cursor:pointer;">✅ Aceptar</button>
+              <button type="button" onclick="annulFieldEgreso(${Number(e.id)})" style="background:rgba(239,68,68,0.16); color:#f87171; border:1px solid rgba(239,68,68,0.35); border-radius:6px; padding:6px 10px; font-size:0.78rem; font-weight:700; cursor:pointer;">🗑️ Rechazar</button>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  } catch (_) {
+    wrap.innerHTML = `<div style="padding:10px; color:var(--clr-text-muted);">⚠️ Sin conexión con bandeja de egresos de campo.</div>`;
+  }
+}
+
+async function acceptFieldEgreso(egresoId) {
+  const item = _pendingFieldEgresos.find(x => Number(x.id) === Number(egresoId));
+  if (!item) return;
+  try {
+    const res = await fetch(_opsFinApi('/api/v1/ops/egreso/accept'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: Number(egresoId) })
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    addFinanceEntry('egreso', {
+      concept: `${item.concepto} (${item.colaborador_nombre || 'Chofer'})`,
+      amount: Number(item.monto) || 0,
+      date: item.fecha || new Date().toISOString().split('T')[0],
+      category: item.categoria || 'Transporte',
+      notes: `${item.notas || ''} [Campo · ${item.metodo_pago || 'Efectivo'}]`.trim(),
+      ref: `EGR-FIELD-${item.id}`
+    });
+    if (typeof window.syncPushData === 'function') window.syncPushData(true);
+    showToast(`✅ Egreso de campo #${egresoId} aprobado y registrado`, 'success');
+    navigate('egresos');
+  } catch (err) {
+    showToast('❌ No se pudo aceptar el egreso: ' + err.message, 'error');
+  }
+}
+
+async function annulFieldEgreso(egresoId) {
+  const motivo = await window.AppDialog.prompt('Motivo de rechazo del egreso de campo:', 'Comprobante o monto no válido', 'Rechazar Egreso');
+  if (motivo === null) return;
+  try {
+    const res = await fetch(_opsFinApi('/api/v1/ops/egreso/annul'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: Number(egresoId), motivo_ajuste: motivo.trim() || 'Rechazado por Ops' })
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    showToast(`🗑️ Egreso de campo #${egresoId} rechazado`, 'info');
+    fetchFieldEgresosForOpsPanel(false);
+  } catch (err) {
+    showToast('❌ Error al rechazar egreso', 'error');
+  }
+}
+window.fetchFieldEgresosForOpsPanel = fetchFieldEgresosForOpsPanel;
+window.acceptFieldEgreso = acceptFieldEgreso;
+window.annulFieldEgreso = annulFieldEgreso;
 
 function handleAddExpense(evt) {
   evt.preventDefault();

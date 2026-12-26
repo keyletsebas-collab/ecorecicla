@@ -210,20 +210,29 @@ async function runVjsSuite(browser, report) {
       assert.strictEqual(reloadedSess.sess.role, 'ceo', 'Ops CEO role did not persist across reload');
     }
 
-    // Verify navigate('facturas') -> bitacoras redirect in Ops
-    console.log('▶ [v.js Ops] Verifying navigate("facturas") -> bitacoras redirect...');
-    await opsPage.evaluate(() => {
-      if (typeof window.navigate === 'function') window.navigate('facturas');
-    });
-    await opsPage.waitForTimeout(300);
-    const redirectCheck = await opsPage.evaluate(() => ({
-      bitVisible: !document.getElementById('page-bitacoras')?.classList.contains('hidden'),
-      facHidden: document.getElementById('page-facturas')?.classList.contains('hidden'),
-      curPage: typeof window.getCurrentPage === 'function' ? window.getCurrentPage() : null
+    // Verify ALL invoicing/billing zones are removed from Ops sidebar and redirect cleanly -> bitacoras
+    console.log('▶ [v.js Ops] Verifying zero billing zone (facturas/NC/ND/DGII) & zero /field links in Ops...');
+    const opsBillingUiCheck = await opsPage.evaluate(() => ({
+      billingLinks: Array.from(document.querySelectorAll('#sidebar .sidebar-link'))
+        .map((a) => a.dataset.page)
+        .filter((p) => ['facturas', 'nota_credito', 'nota_debito', 'manejo_dgii'].includes(p)),
+      fieldLinks: document.querySelectorAll('a[href="/field"], a[href="/field/"]').length
     }));
-    assert.strictEqual(redirectCheck.bitVisible, true, 'Ops navigate("facturas") did not show #page-bitacoras');
-    assert.strictEqual(redirectCheck.facHidden, true, 'Ops navigate("facturas") did not keep #page-facturas hidden');
-    assert.strictEqual(redirectCheck.curPage, 'bitacoras', `Expected getCurrentPage() === "bitacoras", got "${redirectCheck.curPage}"`);
+    assert.strictEqual(opsBillingUiCheck.billingLinks.length, 0, `Ops sidebar must NOT show billing/invoicing links: ${JSON.stringify(opsBillingUiCheck.billingLinks)}`);
+    assert.strictEqual(opsBillingUiCheck.fieldLinks, 0, 'Ops must NOT contain links to open /field');
+
+    for (const blockedPage of ['facturas', 'nota_credito', 'nota_debito', 'manejo_dgii']) {
+      await opsPage.evaluate((p) => {
+        if (typeof window.navigate === 'function') window.navigate(p);
+      }, blockedPage);
+      await opsPage.waitForTimeout(180);
+      const redirectCheck = await opsPage.evaluate(() => ({
+        bitVisible: !document.getElementById('page-bitacoras')?.classList.contains('hidden'),
+        curPage: typeof window.getCurrentPage === 'function' ? window.getCurrentPage() : null
+      }));
+      assert.strictEqual(redirectCheck.bitVisible, true, `Ops navigate("${blockedPage}") did not redirect to #page-bitacoras`);
+      assert.strictEqual(redirectCheck.curPage, 'bitacoras', `Expected getCurrentPage() === "bitacoras" for "${blockedPage}", got "${redirectCheck.curPage}"`);
+    }
 
     // Language switch (es -> en -> pt -> es)
     console.log('▶ [v.js Ops] Flow 2: Cambio de Idioma...');
@@ -644,6 +653,14 @@ async function runVjsSuite(browser, report) {
     const markerCount = await opsPage.locator('#ops-leaflet-map .recim-ops-gps-marker').count();
     assert.ok(markerCount >= 1, 'Expected at least 1 Leaflet GPS marker rendered on Ops map');
 
+    // Verify Collection Points button exists on Telemetría & zero /field links exist anywhere in Ops
+    const opsTeleLinksCheck = await opsPage.evaluate(() => ({
+      hasPointsBtn: Boolean(document.getElementById('btn-ops-open-collection-points')),
+      fieldLinks: document.querySelectorAll('a[href="/field"], a[href="/field/"]').length
+    }));
+    assert.strictEqual(opsTeleLinksCheck.hasPointsBtn, true, 'Ops Telemetría missing #btn-ops-open-collection-points button');
+    assert.strictEqual(opsTeleLinksCheck.fieldLinks, 0, 'Ops Telemetría must NOT render link to /field');
+
     // UI-009 & UI-011 checks on Telemetría
     const teleUiCheck = await opsPage.evaluate(() => {
       const pageTxt = document.getElementById('page-telemetria')?.innerText || '';
@@ -926,142 +943,6 @@ async function runVjsSuite(browser, report) {
       ))
     });
 
-    await navigateModule(opsPage, 'nota_credito');
-    await assertNoFabOverlap(opsPage, 'ops-desktop-nota-credito');
-    const vjsCnOpts = await opsPage.locator('#cn-invoice-ref option').allTextContents();
-    assert.ok(!vjsCnOpts.some(t => /\bundefined\b/i.test(t)), `v.js NC invoice select contains "undefined": ${vjsCnOpts.join(' | ')}`);
-    const vjsRecentIso = new Date(Date.now() - 4 * 86400000).toISOString().split('T')[0];
-    await opsPage.fill('#cn-ncf-modified', 'B0100000210');
-    await opsPage.fill('#cn-invoice-date', vjsRecentIso);
-    await opsPage.fill('#cn-client', opsClientName);
-    await opsPage.fill('#cn-nit', '131000002');
-    await opsPage.fill('#cn-ncf', 'B0400000021');
-    await opsPage.selectOption('#cn-reason', '02: Devolución parcial de bienes');
-    await opsPage.evaluate((tag) => {
-      for (let i = 0; i < 40; i++) {
-        addCreditNoteItemRow({
-          code: `Lote-${300 + i}`,
-          description: i % 2 === 0 ? `${tag} Ajuste Cartón Corrugado Ops` : `${tag} Ajuste Aluminio Compactado Ops`,
-          qty: 10 + i,
-          unitPrice: 120,
-          exempt: false
-        });
-      }
-      calcCreditNoteTotals();
-    }, qaTag);
-    await opsPage.click('button:has-text("Emitir Nota de Crédito")');
-    await opsPage.waitForTimeout(350);
-    const vjsCnSaved = await opsPage.evaluate(() => getAllCreditNotes()[0] || null);
-    assert.ok(vjsCnSaved && vjsCnSaved.isFiscal && vjsCnSaved.items?.length === 40 && vjsCnSaved.ncfModified === 'B0100000210', 'Expected v.js fiscal B04 with 40 items');
-    report.downloads.push({
-      app: 'vjs',
-      ...(await captureAndValidateDownload(
-        opsPage,
-        async () => opsPage.locator('button[onclick*="printCreditNotePDF"]').first().click(),
-        { ext: '.pdf', tag: 'vjs-credit-note-b04-pdf', prefix: 'vjs', minPages: 2 }
-      ))
-    });
-
-    await navigateModule(opsPage, 'nota_debito');
-    await assertNoFabOverlap(opsPage, 'ops-desktop-nota-debito');
-    const vjsDnOpts = await opsPage.locator('#dn-invoice-ref option').allTextContents();
-    assert.ok(!vjsDnOpts.some(t => /\bundefined\b/i.test(t)), `v.js ND invoice select contains "undefined": ${vjsDnOpts.join(' | ')}`);
-    await opsPage.fill('#dn-ncf-modified', 'B0100000210');
-    await opsPage.fill('#dn-invoice-date', vjsRecentIso);
-    await opsPage.fill('#dn-client', opsClientName);
-    await opsPage.fill('#dn-nit', '131000002');
-    await opsPage.fill('#dn-ncf', 'B0300000014');
-    await opsPage.fill('#dn-ncf-expiry', '2026-12-31');
-    await opsPage.selectOption('#dn-reason', '03: Aumento en precio o recargo por pesaje');
-    await opsPage.evaluate((tag) => {
-      for (let i = 0; i < 40; i++) {
-        addDebitNoteItemRow({
-          code: `Lote-${400 + i}`,
-          description: i % 2 === 0 ? `${tag} Flete ruta industrial norte` : `${tag} Recargo pesaje báscula certificada`,
-          qty: 8 + i,
-          unitPrice: 30,
-          exempt: false
-        });
-      }
-      calcDebitNoteTotals();
-    }, qaTag);
-    await opsPage.click('button:has-text("Emitir Nota de Débito")');
-    await opsPage.waitForTimeout(350);
-    const vjsDnSaved = await opsPage.evaluate(() => getAllDebitNotes()[0] || null);
-    assert.ok(vjsDnSaved && vjsDnSaved.isFiscal && vjsDnSaved.items?.length === 40 && vjsDnSaved.ncfExpiry === '2026-12-31', 'Expected v.js fiscal B03 with 40 items');
-    report.downloads.push({
-      app: 'vjs',
-      ...(await captureAndValidateDownload(
-        opsPage,
-        async () => opsPage.locator('button[onclick*="printDebitNotePDF"]').first().click(),
-        { ext: '.pdf', tag: 'vjs-debit-note-b03-pdf', prefix: 'vjs', minPages: 2 }
-      ))
-    });
-
-    await navigateModule(opsPage, 'manejo_dgii');
-    await opsPage.click('.dgii-tab-btn[data-tab="606"]');
-    await opsPage.waitForTimeout(250);
-    report.downloads.push({
-      app: 'vjs',
-      ...(await captureAndValidateDownload(
-        opsPage,
-        async () => opsPage.click('button[onclick*="exportDgii606Excel"]'),
-        { ext: '.xlsx', tag: 'vjs-dgii-606-xlsx', prefix: 'vjs' }
-      ))
-    });
-    report.downloads.push({
-      app: 'vjs',
-      ...(await captureAndValidateDownload(
-        opsPage,
-        async () => opsPage.click('button[onclick*="exportDgiiTxt(\'606\')"]'),
-        { ext: '.txt', tag: 'vjs-dgii-606-txt', prefix: 'vjs' }
-      ))
-    });
-
-    await opsPage.click('.dgii-tab-btn[data-tab="607"]');
-    await opsPage.waitForTimeout(250);
-    report.downloads.push({
-      app: 'vjs',
-      ...(await captureAndValidateDownload(
-        opsPage,
-        async () => opsPage.click('button[onclick*="exportDgii607Excel"]'),
-        { ext: '.xlsx', tag: 'vjs-dgii-607-xlsx', prefix: 'vjs' }
-      ))
-    });
-    report.downloads.push({
-      app: 'vjs',
-      ...(await captureAndValidateDownload(
-        opsPage,
-        async () => opsPage.click('button[onclick*="exportDgiiTxt(\'607\')"]'),
-        { ext: '.txt', tag: 'vjs-dgii-607-txt', prefix: 'vjs' }
-      ))
-    });
-
-    await opsPage.click('.dgii-tab-btn[data-tab="608"]');
-    await opsPage.waitForTimeout(250);
-    await runWithPrompts(
-      opsPage,
-      opsPromptQueue,
-      () => opsPage.click('button[onclick*="openAddCancelledNcfModal"]'),
-      ['B0100000108', `${qaTag} 02: Errores de impresión`]
-    );
-    report.downloads.push({
-      app: 'vjs',
-      ...(await captureAndValidateDownload(
-        opsPage,
-        async () => opsPage.click('button[onclick*="exportDgii608Excel"]'),
-        { ext: '.xlsx', tag: 'vjs-dgii-608-xlsx', prefix: 'vjs' }
-      ))
-    });
-    report.downloads.push({
-      app: 'vjs',
-      ...(await captureAndValidateDownload(
-        opsPage,
-        async () => opsPage.click('button[onclick*="exportDgiiTxt(\'608\')"]'),
-        { ext: '.txt', tag: 'vjs-dgii-608-txt', prefix: 'vjs' }
-      ))
-    });
-
     await navigateModule(opsPage, 'ajustes');
     report.downloads.push({
       app: 'vjs',
@@ -1219,7 +1100,7 @@ async function runVjsSuite(browser, report) {
     await omPage.click('#sidebar-close');
     await omPage.waitForTimeout(250);
 
-    for (const mod of ['historial', 'bitacoras', 'telemetria', 'nota_credito', 'nota_debito', 'manejo_dgii', 'ingresos', 'egresos', 'codigos', 'clientes', 'ecologia', 'colaboradores', 'ajustes']) {
+    for (const mod of ['historial', 'bitacoras', 'telemetria', 'ingresos', 'egresos', 'codigos', 'clientes', 'ecologia', 'colaboradores', 'ajustes']) {
       await navigateModule(omPage, mod);
       await assertNoFabOverlap(omPage, `ops-mobile:${mod}`);
       if (mod === 'telemetria') await captureScreenshot(omPage, 'ops-mobile-telemetria.png');

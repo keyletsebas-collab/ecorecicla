@@ -1,6 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { lookupCompanyFullInfo, geocodeAddressDR } = require('./v.js/api/company-lookup');
 
 const PORT = process.env.PORT || 3000;
 const ROOT = path.resolve(__dirname);
@@ -34,6 +35,42 @@ const server = http.createServer((req, res) => {
       'Access-Control-Allow-Headers': '*'
     });
     res.end();
+    return;
+  }
+
+  // Enriquecimiento multi-fuente de empresas RD (DGII + OpenStreetMap: Nombre, Dirección, Teléfono, Correo, GPS)
+  if (req.url.startsWith('/api/company-lookup')) {
+    const parsedUrl = new URL(req.url, `http://${req.headers.host}`);
+    const q = String(parsedUrl.searchParams.get('rnc') || parsedUrl.searchParams.get('q') || parsedUrl.searchParams.get('buscar') || '').trim();
+    if (!q) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, found: false, error: 'Parámetro rnc o q requerido' }));
+      return;
+    }
+    lookupCompanyFullInfo(q)
+      .then((result) => {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(result));
+      })
+      .catch((err) => {
+        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ ok: false, found: false, error: err.message }));
+      });
+    return;
+  }
+
+  if (req.url.startsWith('/api/geocode')) {
+    const parsedUrl = new URL(req.url, `http://${req.headers.host}`);
+    const q = String(parsedUrl.searchParams.get('q') || '').trim();
+    (q.length >= 3 ? geocodeAddressDR(q) : Promise.resolve([]))
+      .then((results) => {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, results }));
+      })
+      .catch((err) => {
+        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ ok: false, results: [], error: err.message }));
+      });
     return;
   }
 

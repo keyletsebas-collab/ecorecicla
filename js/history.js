@@ -266,11 +266,11 @@ function renderHistoryPage(container) {
       </div>
 
       <div class="history-filters">
-        <select id="history-filter-type" class="form-select" style="width:auto;" onchange="filterHistory()">
-          <option value="all">${isEn ? 'Show All' : 'Ver Todo'}</option>
-          <option value="bitacoras">${isEn ? 'Bitacoras (Logs)' : 'Bitácoras'}</option>
-          <option value="facturas">${isEn ? 'Invoices' : 'Facturas'}</option>
-          <option value="finanzas">${isEn ? 'Finances' : 'Finanzas'}</option>
+        <select id="history-filter-type" class="form-select" style="width:auto;" onchange="window.currentHistoryTypeFilter = this.value; filterHistory()">
+          <option value="all" ${(window.currentHistoryTypeFilter || 'all') === 'all' ? 'selected' : ''}>${isEn ? 'Show All' : 'Ver Todo'}</option>
+          <option value="bitacoras" ${window.currentHistoryTypeFilter === 'bitacoras' ? 'selected' : ''}>${isEn ? 'Bitacoras (Logs)' : 'Bitácoras'}</option>
+          <option value="facturas" ${window.currentHistoryTypeFilter === 'facturas' ? 'selected' : ''}>${isEn ? 'Invoices' : 'Facturas'}</option>
+          <option value="finanzas" ${window.currentHistoryTypeFilter === 'finanzas' ? 'selected' : ''}>${isEn ? 'Finances' : 'Finanzas'}</option>
         </select>
         ${materialSelectHtml}
         <input id="history-search" type="text" class="form-input" style="width:auto;min-width:140px;flex:1 1 180px;max-width:100%;" placeholder="${t('hist.search')}" oninput="filterHistory()" />

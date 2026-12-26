@@ -654,38 +654,16 @@
           <span class="sidebar-label">Monitoreo GPS (Flota)</span>
         </a>
 
-        <!-- Dropdown: Finanzas (Sin módulo de Facturas en v.js) -->
-        <div class="sidebar-section-title" data-i18n="nav.sec_finance_ops">Control Contable & Finanzas</div>
-        <div class="sidebar-dropdown" id="sidebar-dropdown-finanzas">
-          <button type="button" class="sidebar-dropdown-toggle" id="sidebar-dropdown-toggle-finanzas" onclick="toggleSidebarDropdown('finanzas')">
-            <span class="sidebar-icon">💼</span>
-            <span class="sidebar-label" data-i18n="nav.control_contable">Control Contable</span>
-            <span class="sidebar-dropdown-badge">5</span>
-            <span class="sidebar-arrow" id="sidebar-arrow-finanzas">▾</span>
-          </button>
-          <div class="sidebar-submenu" id="sidebar-submenu-finanzas">
-            <a href="javascript:void(0)" class="sidebar-link sidebar-sublink" data-page="nota_credito" onclick="navigate('nota_credito')">
-              <span class="sidebar-icon">📄</span>
-              <span class="sidebar-label">Nota de Crédito</span>
-            </a>
-            <a href="javascript:void(0)" class="sidebar-link sidebar-sublink" data-page="nota_debito" onclick="navigate('nota_debito')">
-              <span class="sidebar-icon">📑</span>
-              <span class="sidebar-label">Nota de Débito</span>
-            </a>
-            <a href="javascript:void(0)" class="sidebar-link sidebar-sublink" data-page="ingresos" onclick="navigate('ingresos')">
-              <span class="sidebar-icon">📈</span>
-              <span class="sidebar-label">Ingresos</span>
-            </a>
-            <a href="javascript:void(0)" class="sidebar-link sidebar-sublink" data-page="egresos" onclick="navigate('egresos')">
-              <span class="sidebar-icon">📉</span>
-              <span class="sidebar-label">Egresos</span>
-            </a>
-            <a href="javascript:void(0)" class="sidebar-link sidebar-sublink" data-page="manejo_dgii" onclick="navigate('manejo_dgii')">
-              <span class="sidebar-icon">🏛️</span>
-              <span class="sidebar-label">Manejo DGII</span>
-            </a>
-          </div>
-        </div>
+        <!-- Finanzas Operativas (Sin zona de facturación ni fiscal en Reciminsa Ops) -->
+        <div class="sidebar-section-title" data-i18n="nav.sec_finance_ops">Finanzas Operativas</div>
+        <a href="javascript:void(0)" class="sidebar-link" data-page="ingresos" onclick="navigate('ingresos')">
+          <span class="sidebar-icon">📈</span>
+          <span class="sidebar-label">Ingresos</span>
+        </a>
+        <a href="javascript:void(0)" class="sidebar-link" data-page="egresos" onclick="navigate('egresos')">
+          <span class="sidebar-icon">📉</span>
+          <span class="sidebar-label">Egresos</span>
+        </a>
 
         <div class="sidebar-section-title" data-i18n="nav.sec_catalogs">Catálogos & Gestión</div>
         <a href="javascript:void(0)" class="sidebar-link" data-page="codigos" onclick="navigate('codigos')">
@@ -732,14 +710,11 @@
         <div class="topbar-date" id="topbar-date"></div>
       </header>
 
-      <!-- Pages -->
+      <!-- Pages (Reciminsa Ops - Sin zona de facturación fiscal) -->
       <div id="page-historial" class="page hidden"></div>
       <div id="page-bitacoras" class="page hidden"></div>
       <div id="page-telemetria" class="page hidden"></div>
-      <div id="page-facturas" class="page hidden"></div>
-      <div id="page-nota_credito" class="page hidden"></div>
-      <div id="page-nota_debito" class="page hidden"></div>
-      <div id="page-manejo_dgii" class="page hidden"></div>
+      <div id="page-empresas" class="page hidden"></div>
       <div id="page-codigos" class="page hidden"></div>
       <div id="page-precios" class="page hidden"></div>
       <div id="page-clientes" class="page hidden"></div>

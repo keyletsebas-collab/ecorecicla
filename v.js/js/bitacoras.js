@@ -559,9 +559,10 @@ function renderOpsFieldBitacorasPanelTable() {
   const rowsHtml = _pendingFieldBitacoras.map(b => {
     const safeId = Number(b.id) || 0;
     const fechaStr = b.timestamp_captura ? new Date(b.timestamp_captura).toLocaleString() : 'N/A';
+    const cantidad = Number(b.cantidad !== undefined && b.cantidad !== null ? b.cantidad : (b.peso_kg || 0)).toFixed(2);
     const peso = Number(b.peso_kg || 0).toFixed(2);
     const precio = Number(b.precio_referencia || 0).toFixed(2);
-    const subtotal = (Number(b.peso_kg || 0) * Number(b.precio_referencia || 0)).toFixed(2);
+    const subtotal = (Number(b.cantidad !== undefined && b.cantidad !== null ? b.cantidad : (b.peso_kg || 0)) * Number(b.precio_referencia || 0)).toFixed(2);
     const gpsText = (b.latitud && b.longitud)
       ? `${Number(b.latitud).toFixed(4)}, ${Number(b.longitud).toFixed(4)}`
       : 'Sin GPS';
@@ -584,9 +585,11 @@ function renderOpsFieldBitacorasPanelTable() {
         </td>
         <td style="padding:10px 12px; font-weight:700; color:var(--clr-primary-light);">
           ♻️ ${_esc(b.material_nombre || 'Material')}
+          ${b.es_material_nuevo ? `<div style="margin-top:4px; display:inline-block; background:rgba(168,85,247,0.2); border:1px solid rgba(168,85,247,0.45); color:#d8b4fe; font-size:0.68rem; font-weight:700; padding:2px 6px; border-radius:4px;">🆕 Material nuevo (no en catálogo)</div>` : ''}
         </td>
         <td style="padding:10px 12px; font-weight:700;">
-          ${peso} ${unidad}
+          ${cantidad} ${unidad}
+          ${unidad.toLowerCase() !== 'kg' && Number(b.peso_kg) > 0 && Number(b.peso_kg) !== Number(b.cantidad) ? `<div style="font-size:0.7rem; color:var(--clr-text-muted); font-weight:500;">≈ ${peso} kg</div>` : ''}
         </td>
         <td style="padding:10px 12px; font-size:0.8rem;">
           RD$${precio}/${unidad}<br>
@@ -659,10 +662,30 @@ async function acceptFieldBitacora(entryId, editedPayload = null) {
     }
 
     const accepted = data.entry || b;
-    const pesoKg = Number(accepted.peso_kg || 0);
+    const cantidadVal = Number(accepted.cantidad !== undefined && accepted.cantidad !== null ? accepted.cantidad : (accepted.peso_kg || 0));
+    const pesoKg = Number(accepted.peso_kg || cantidadVal || 0);
     const precioCompra = Number(accepted.precio_referencia || 0);
-    const totalCompra = +(pesoKg * precioCompra).toFixed(2);
+    const totalCompra = +(cantidadVal * precioCompra).toFixed(2);
     const fecha = (accepted.timestamp_captura || new Date().toISOString()).substring(0, 10);
+
+    // Si el chofer capturó un material nuevo que no existía en el catálogo, registrarlo automáticamente en Códigos de Materiales
+    if (accepted.es_material_nuevo && accepted.material_nombre && typeof getMaterialCodes === 'function' && typeof saveMaterialCodes === 'function') {
+      const existingMats = getMaterialCodes();
+      const existsAlready = existingMats.some(m => String(m.name || '').trim().toLowerCase() === String(accepted.material_nombre).trim().toLowerCase());
+      if (!existsAlready) {
+        const cleanCode = String(accepted.material_nombre).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4) + String(Date.now()).slice(-2);
+        existingMats.push({
+          id: `mat-field-${Date.now()}`,
+          code: cleanCode || `MAT${String(Date.now()).slice(-3)}`,
+          name: accepted.material_nombre,
+          icon: '♻️',
+          unit: accepted.unidad_medida || 'kg',
+          priceBuy: precioCompra,
+          priceSell: precioCompra
+        });
+        saveMaterialCodes(existingMats);
+      }
+    }
 
     // Registrar también como Bitácora oficial en Reciminsa Ops (lo que dispara syncPushData a Supabase)
     const invoice = {
@@ -677,10 +700,10 @@ async function acceptFieldBitacora(entryId, editedPayload = null) {
       items: [
         {
           id: Date.now() + Math.random(),
-          matId: accepted.material_external_id || String(accepted.material_id || ''),
+          matId: accepted.material_external_id || String(accepted.material_id || `custom-${accepted.id}`),
           name: accepted.material_nombre || 'Material Reciclable',
           icon: '♻️',
-          qty: pesoKg,
+          qty: cantidadVal,
           peso: pesoKg,
           unit: accepted.unidad_medida || 'kg',
           priceBuy: precioCompra,
@@ -761,17 +784,23 @@ function openEditFieldBitacoraModal(entryId) {
           </div>
         </div>
 
-        <div class="form-row" style="grid-template-columns:2fr 1fr 1fr; gap:12px; margin-bottom:12px;">
+        <div class="form-row" style="grid-template-columns:2fr 1fr 1fr 1fr; gap:10px; margin-bottom:12px;">
           <div class="form-group" style="margin:0;">
             <label class="form-label" style="font-size:0.78rem;">Material</label>
             <input id="edit-fb-material" type="text" class="form-input" value="${_esc(b.material_nombre || '')}" />
           </div>
           <div class="form-group" style="margin:0;">
-            <label class="form-label" style="font-size:0.78rem;">Peso (kg)</label>
-            <input id="edit-fb-peso" type="number" step="0.01" min="0.01" class="form-input" value="${Number(b.peso_kg || 0)}" />
+            <label class="form-label" style="font-size:0.78rem;">Cantidad</label>
+            <input id="edit-fb-peso" type="number" step="0.01" min="0.01" class="form-input" value="${Number(b.cantidad ?? b.peso_kg ?? 0)}" />
           </div>
           <div class="form-group" style="margin:0;">
-            <label class="form-label" style="font-size:0.78rem;">Precio Ref. (RD$)</label>
+            <label class="form-label" style="font-size:0.78rem;">Unidad</label>
+            <select id="edit-fb-unidad" class="form-select">
+              ${['kg', 'lb', 'ton', 'u', 'sacos', 'pacas', 'm³', 'L'].map(u => `<option value="${u}" ${(b.unidad_medida || 'kg') === u ? 'selected' : ''}>${u}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label" style="font-size:0.78rem;">Precio (RD$)</label>
             <input id="edit-fb-precio" type="number" step="0.01" min="0" class="form-input" value="${Number(b.precio_referencia || 0)}" />
           </div>
         </div>
@@ -817,11 +846,17 @@ function _getCurrentAdminAuditId() {
 }
 
 function _collectEditedFieldBitacoraInputs() {
+  const qty = parseFloat(document.getElementById('edit-fb-peso')?.value) || 0;
+  const unidad = document.getElementById('edit-fb-unidad')?.value || 'kg';
+  const uLow = unidad.toLowerCase();
+  const pesoKg = uLow === 'lb' ? +(qty * 0.45359237).toFixed(2) : (uLow === 'ton' ? +(qty * 1000).toFixed(2) : qty);
   return {
     colaborador_nombre: document.getElementById('edit-fb-colab')?.value.trim() || 'Colaborador',
     cliente_nombre: document.getElementById('edit-fb-cliente')?.value.trim() || 'Cliente General',
     material_nombre: document.getElementById('edit-fb-material')?.value.trim() || 'Material',
-    peso_kg: parseFloat(document.getElementById('edit-fb-peso')?.value) || 0,
+    cantidad: qty,
+    unidad_medida: unidad,
+    peso_kg: pesoKg,
     precio_referencia: parseFloat(document.getElementById('edit-fb-precio')?.value) || 0,
     notas: document.getElementById('edit-fb-notas')?.value.trim() || '',
     motivo_ajuste: document.getElementById('edit-fb-motivo')?.value.trim() || '',

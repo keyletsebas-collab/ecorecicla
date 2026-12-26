@@ -237,8 +237,8 @@ function renderHistoryPage(container) {
 
       <div class="stats-grid">
         <div class="stat-card">
-          <div class="stat-label">${t('hist.total_inv')}</div>
-          <div class="stat-value stat-value--blue">${items.filter(i => i.itemType === 'invoice').length}</div>
+          <div class="stat-label">${isEn ? 'Total Records' : 'Total Movimientos'}</div>
+          <div class="stat-value stat-value--blue">${items.length}</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">${t('hist.income_count')}</div>
@@ -266,11 +266,10 @@ function renderHistoryPage(container) {
       </div>
 
       <div class="history-filters">
-        <select id="history-filter-type" class="form-select" style="width:auto;" onchange="filterHistory()">
-          <option value="all">${isEn ? 'Show All' : 'Ver Todo'}</option>
-          <option value="bitacoras">${isEn ? 'Bitacoras (Logs)' : 'Bitácoras'}</option>
-          <option value="facturas">${isEn ? 'Invoices' : 'Facturas'}</option>
-          <option value="finanzas">${isEn ? 'Finances' : 'Finanzas'}</option>
+        <select id="history-filter-type" class="form-select" style="width:auto;" onchange="window.currentHistoryTypeFilter = this.value; filterHistory()">
+          <option value="all" ${(window.currentHistoryTypeFilter || 'all') === 'all' ? 'selected' : ''}>${isEn ? 'Show All' : 'Ver Todo'}</option>
+          <option value="bitacoras" ${window.currentHistoryTypeFilter === 'bitacoras' ? 'selected' : ''}>${isEn ? 'Bitacoras (Logs)' : 'Bitácoras'}</option>
+          <option value="finanzas" ${window.currentHistoryTypeFilter === 'finanzas' ? 'selected' : ''}>${isEn ? 'Finances' : 'Finanzas'}</option>
         </select>
         ${materialSelectHtml}
         <input id="history-search" type="text" class="form-input" style="width:auto;min-width:140px;flex:1 1 180px;max-width:100%;" placeholder="${t('hist.search')}" oninput="filterHistory()" />
@@ -296,7 +295,7 @@ function renderInvoiceCards(items) {
     return `
       <div class="empty-state">
         <div class="empty-state-icon">📋</div>
-        <p class="empty-state-text">${t('hist.no_inv')}<br>${t('hist.go_create')} <b>${t('nav.facturas')}</b>.</p>
+        <p class="empty-state-text">${t('hist.no_inv')}<br>${t('hist.go_create')} <b>${t('nav.bitacoras') || 'Bitácoras'}</b>.</p>
       </div>`;
   }
 
@@ -1227,7 +1226,6 @@ function renderTradingDashboardShell() {
               <option value="materiales">🏷️ Materiales por Familias</option>
               <option value="colaboradores">👥 Actividad de Colaboradores</option>
               <option value="bitacoras">🚛 Registro de Bitácoras</option>
-              <option value="facturas">🧾 Registro de Facturas</option>
             </select>
           </div>
 
@@ -1573,7 +1571,6 @@ function drawTradingFinanzasChart(items) {
               <option value="all">🌐 Todos los Movimientos</option>
               <option value="ingresos">🟢 Solo Ingresos</option>
               <option value="egresos">🔴 Solo Egresos</option>
-              <option value="facturas">🧾 Solo Facturas</option>
             </select>
 
             <div id="finanzas-total-badge" style="background:#0f172a; border:1px solid #00ffcc; padding:6px 14px; border-radius:20px; font-size:0.9rem; font-weight:800; color:#00ffcc; font-family:monospace;">

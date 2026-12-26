@@ -325,9 +325,6 @@ function showColabsList() {
                oninput="handleSearchCollaborators(this.value)" 
                style="width:100%; padding-left:36px !important; background:var(--clr-surface-3); border:1px solid var(--clr-border); border-radius:6px; font-size:0.85rem; height:38px;" />
       </div>
-      <a href="/field" target="_blank" class="btn-secondary" style="font-size:0.8rem; padding:7px 12px; text-decoration:none; display:inline-flex; align-items:center; gap:6px;">
-        📱 Abrir App Móvil Reciminsa Field (/field) ↗
-      </a>
     </div>
 
     <!-- Tabla -->
@@ -1180,9 +1177,6 @@ async function openPairingCodeModal(colabIndex) {
             <button type="button" class="btn-secondary" onclick="copyActivePairingCode()" style="font-size:0.8rem; padding:6px 14px;">
               📋 Copiar Código
             </button>
-            <a href="/field" target="_blank" class="btn-secondary" style="font-size:0.8rem; padding:6px 14px; text-decoration:none;">
-              📱 Probar en Reciminsa Field (/field) ↗
-            </a>
           </div>
         </div>
 
