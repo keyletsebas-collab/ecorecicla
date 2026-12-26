@@ -162,6 +162,99 @@ async function queryDgiiDominicanTech(query, cleanId, isDirect) {
   };
 }
 
+function formatPhotonAddress(props) {
+  if (!props) return '';
+  const parts = [];
+  if (props.street) {
+    parts.push(props.housenumber ? `${props.street} #${props.housenumber}` : props.street);
+  }
+  const barrio = props.locality || props.district;
+  if (barrio && !parts.includes(barrio)) parts.push(barrio);
+  if (props.city && !parts.includes(props.city)) parts.push(props.city);
+  if (props.state && props.state !== props.city && !parts.includes(props.state)) parts.push(props.state);
+  return parts.join(', ').trim();
+}
+
+async function fetchOsmObjectTags(osmType, osmId) {
+  const kind = osmType === 'W' ? 'way' : (osmType === 'R' ? 'relation' : 'node');
+  if (!osmId) return {};
+  const r = await httpsGetJson(`https://api.openstreetmap.org/api/0.6/${kind}/${encodeURIComponent(osmId)}.json`, {}, 3500);
+  if (!r.ok || !r.data || !Array.isArray(r.data.elements) || !r.data.elements[0]) return {};
+  return r.data.elements[0].tags && typeof r.data.elements[0].tags === 'object' ? r.data.elements[0].tags : {};
+}
+
+async function enrichViaPhotonAndOsmApi(term, targetTokens) {
+  const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(term)}&lat=18.486&lon=-69.931&limit=8`;
+  const r = await httpsGetJson(url, {}, 5000);
+  if (!r.ok || !r.data || !Array.isArray(r.data.features) || r.data.features.length === 0) return null;
+
+  const matched = r.data.features.filter((f) => {
+    const props = f && f.properties ? f.properties : {};
+    if (String(props.countrycode || '').toUpperCase() !== 'DO') return false;
+    const placeTokens = new Set(normalizeTokens(props.name || ''));
+    if (placeTokens.size === 0) return false;
+    let hits = 0;
+    for (const tok of targetTokens) {
+      if (placeTokens.has(tok)) hits++;
+    }
+    const ratio = hits / targetTokens.length;
+    return hits >= Math.min(2, targetTokens.length) || ratio >= 0.65;
+  });
+
+  if (matched.length === 0) return null;
+
+  let bestAddress = '';
+  let bestPhone = '';
+  let bestEmail = '';
+  let bestWebsite = '';
+  let bestLat = null;
+  let bestLng = null;
+
+  for (const f of matched) {
+    const props = f.properties || {};
+    const coords = Array.isArray(f.geometry && f.geometry.coordinates) ? f.geometry.coordinates : null;
+    if (!bestAddress) bestAddress = formatPhotonAddress(props);
+    if (bestLat === null && coords && coords.length >= 2) {
+      bestLng = Number(coords[0]);
+      bestLat = Number(coords[1]);
+    }
+  }
+
+  // Enriquecer teléfono, correo y sitio web consultando etiquetas OSM v0.6 en paralelo (máx 6 coincidencias)
+  const tagList = await Promise.all(
+    matched.slice(0, 6).map((f) => fetchOsmObjectTags(f.properties?.osm_type, f.properties?.osm_id))
+  );
+
+  for (const tags of tagList) {
+    if (!bestPhone) {
+      bestPhone = String(tags.phone || tags['contact:phone'] || tags['phone:mobile'] || tags['contact:mobile'] || '').trim();
+    }
+    if (!bestEmail) {
+      bestEmail = String(tags.email || tags['contact:email'] || '').trim();
+    }
+    if (!bestWebsite) {
+      bestWebsite = String(tags.website || tags['contact:website'] || '').trim();
+    }
+    if (!bestAddress && (tags['addr:street'] || tags['addr:full'])) {
+      const p = [tags['addr:street'] ? (tags['addr:housenumber'] ? `${tags['addr:street']} #${tags['addr:housenumber']}` : tags['addr:street']) : tags['addr:full'], tags['addr:city']].filter(Boolean);
+      if (p.length) bestAddress = p.join(', ');
+    }
+  }
+
+  if (bestAddress || bestPhone || bestEmail || bestLat !== null) {
+    return {
+      address: bestAddress,
+      phone: bestPhone,
+      email: bestEmail,
+      website: bestWebsite,
+      lat: Number.isFinite(bestLat) ? bestLat : null,
+      lng: Number.isFinite(bestLng) ? bestLng : null,
+      osmSource: 'OSM:Photon+API'
+    };
+  }
+  return null;
+}
+
 async function enrichFromOpenStreetMapDR(searchNames = []) {
   const candidates = Array.from(
     new Set(
@@ -175,6 +268,11 @@ async function enrichFromOpenStreetMapDR(searchNames = []) {
     const targetTokens = normalizeTokens(term);
     if (targetTokens.length === 0) continue;
 
+    // 1) Photon + OSM v0.6 API (amigable con servidores en la nube como Render)
+    const photonRes = await enrichViaPhotonAndOsmApi(term, targetTokens);
+    if (photonRes) return photonRes;
+
+    // 2) Fallback directo Nominatim RD
     const url =
       `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=do` +
       `&addressdetails=1&extratags=1&limit=5&q=${encodeURIComponent(term)}`;
@@ -302,6 +400,29 @@ async function lookupCompanyFullInfo(rawQuery, opts = {}) {
 async function geocodeAddressDR(rawAddress) {
   const q = String(rawAddress || '').trim();
   if (q.length < 3) return [];
+
+  // 1) Photon (Komoot OSM mirror) primero para evitar bloqueos por IP en servidores cloud
+  const pUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=18.486&lon=-69.931&limit=6`;
+  const pr = await httpsGetJson(pUrl, {}, 4500);
+  if (pr.ok && pr.data && Array.isArray(pr.data.features)) {
+    const doFeats = pr.data.features.filter((f) => String(f?.properties?.countrycode || '').toUpperCase() === 'DO');
+    if (doFeats.length > 0) {
+      return doFeats.map((f) => {
+        const props = f.properties || {};
+        const coords = Array.isArray(f.geometry?.coordinates) ? f.geometry.coordinates : [];
+        return {
+          name: props.name || props.street || q,
+          address: formatPhotonAddress(props) || props.name || q,
+          lat: Number(coords[1]),
+          lng: Number(coords[0]),
+          phone: '',
+          email: ''
+        };
+      }).filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng));
+    }
+  }
+
+  // 2) Fallback Nominatim RD
   const url =
     `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=do` +
     `&addressdetails=1&extratags=1&limit=5&q=${encodeURIComponent(q)}`;
